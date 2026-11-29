@@ -68,6 +68,7 @@ import {
   MapFocusAreaId,
   projectShorelineAlongDune,
 } from '../utils/beachMapGeometry';
+import { IgnSatelliteMapFallback } from './IgnSatelliteMapFallback';
 
 interface GpsVisualTestTabProps {
   settings: AppSettings;
@@ -150,36 +151,16 @@ const MapCameraController: React.FC<{
   return null;
 };
 
-const MapLoadStatusOverlay: React.FC = () => {
+const MapLoadStatusOverlay: React.FC<{ onAuthOrLoadError: () => void }> = ({
+  onAuthOrLoadError,
+}) => {
   const status = useApiLoadingStatus();
 
-  if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
-    return (
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: 'rgba(15, 23, 42, 0.78)',
-          color: '#ffffff',
-          padding: '20px',
-          textAlign: 'center',
-          zIndex: 5,
-        }}
-      >
-        <div style={{ maxWidth: '460px' }}>
-          <div style={{ fontWeight: 900, fontSize: '0.98rem', marginBottom: '6px' }}>
-            Impossible de charger la carte Google Maps
-          </div>
-          <div style={{ fontSize: '0.8rem', color: '#e2e8f0', lineHeight: 1.45 }}>
-            Vérifiez la connexion réseau ou la configuration de la clé Google Maps Platform dans cet environnement.
-          </div>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
+      onAuthOrLoadError();
+    }
+  }, [status, onAuthOrLoadError]);
 
   return null;
 };
@@ -194,6 +175,12 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
   selectedDate,
 }) => {
   const apiKey = useMemo(() => resolveGoogleMapsApiKey(), []);
+  const [googleMapsFailed, setGoogleMapsFailed] = useState<boolean>(false);
+  const useIgnFallback = !apiKey || googleMapsFailed;
+
+  const handleGoogleMapsFailure = useCallback(() => {
+    setGoogleMapsFailed(true);
+  }, []);
 
   // Date & heure simulées sur la carte (par défaut date active + heure actuelle ou mi-journée)
   const [dateStr, setDateStr] = useState<string>(selectedDate || tdy());
@@ -640,15 +627,13 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
     });
   };
 
-  const handleMapClick = useCallback(
-    (ev: MapMouseEvent) => {
-      const ll = ev.detail.latLng;
-      if (!ll) return;
+  const handleCoordsClick = useCallback(
+    (lat: number, lng: number) => {
       setSelectedLogId(null);
       setSelectedCadrePin(null);
 
-      const zone = classifyBayZone(ll.lat, ll.lng);
-      const duneRes = measureDistanceFromBuiltInDuneM(ll.lat, ll.lng);
+      const zone = classifyBayZone(lat, lng);
+      const duneRes = measureDistanceFromBuiltInDuneM(lat, lng);
       const zm = zoneMetrics[zone.zoneId];
 
       let statusLabel = 'Hors plage / arrière-dune';
@@ -670,8 +655,8 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
       }
 
       setProbePoint({
-        lat: ll.lat,
-        lng: ll.lng,
+        lat,
+        lng,
         zoneLabel: zone.label,
         zoneId: zone.zoneId,
         distanceFromDuneM: duneRes ? duneRes.widthFromDuneM : null,
@@ -681,6 +666,15 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
       });
     },
     [zoneMetrics, activeU, y, m, d]
+  );
+
+  const handleMapClick = useCallback(
+    (ev: MapMouseEvent) => {
+      const ll = ev.detail.latLng;
+      if (!ll) return;
+      handleCoordsClick(ll.lat, ll.lng);
+    },
+    [handleCoordsClick]
   );
 
   const firstBm = dayEx.find(p => !p.pm);
@@ -1252,7 +1246,7 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
         </div>
       </div>
 
-      {/* Conteneur de la carte satellite Google Maps */}
+      {/* Conteneur de la carte satellite (Google Maps si clé dispo, sinon IGN BD Ortho 20cm sans clé) */}
       <div
         className="card"
         style={{
@@ -1262,138 +1256,327 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
           padding: '10px',
         }}
       >
-        {!apiKey ? (
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '620px',
+            minHeight: '440px',
+            borderRadius: '8px',
+            overflow: 'hidden',
+            border: '1px solid #cbd5e1',
+          }}
+        >
+          {/* Bandeau discret d'état de verrouillage sur la zone */}
           <div
             style={{
-              height: '460px',
+              position: 'absolute',
+              top: '10px',
+              left: '10px',
+              zIndex: 500,
               display: 'flex',
-              flexDirection: 'column',
               alignItems: 'center',
-              justifyContent: 'center',
-              textAlign: 'center',
-              padding: '24px',
-              background: '#f8fafc',
-              borderRadius: '8px',
-              border: '1px dashed #cbd5e1',
-              color: '#334155',
+              gap: '8px',
+              padding: '5px 10px',
+              borderRadius: '7px',
+              background: 'rgba(15, 23, 42, 0.82)',
+              color: '#ffffff',
+              fontSize: '0.72rem',
+              fontWeight: 800,
+              boxShadow: '0 2px 8px rgba(15, 23, 42, 0.35)',
+              backdropFilter: 'blur(4px)',
             }}
           >
-            <div style={{ fontWeight: 900, fontSize: '1rem', marginBottom: '6px' }}>
-              Clé Google Maps non détectée dans cet environnement
-            </div>
-            <div style={{ fontSize: '0.8rem', maxWidth: '480px', lineHeight: 1.5, color: '#64748b' }}>
-              Définissez <code>VITE_GOOGLE_MAPS_API_KEY</code> puis redémarrez le serveur pour afficher la vue satellite interactive de la plage.
-            </div>
+            <span>
+              {isViewLocked ? `🔒 Figé sur ${activeZoneFocusLabel}` : `🔓 Zone libre · Baie Lestrevet–Pentrez`}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setIsViewLocked(prev => {
+                  const next = !prev;
+                  if (next) {
+                    triggerCamera({ fitBounds: lockedBounds });
+                  }
+                  return next;
+                });
+              }}
+              style={{
+                padding: '2px 7px',
+                borderRadius: '4px',
+                border: '1px solid rgba(255, 255, 255, 0.3)',
+                background: 'rgba(255, 255, 255, 0.14)',
+                color: '#ffffff',
+                fontSize: '0.66rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              {isViewLocked ? 'Déverrouiller' : 'Re-figer'}
+            </button>
           </div>
-        ) : (
+
+          {/* Rappel compact Coeff · Vent · Mètres perdus directement sur la carte */}
           <div
             style={{
-              position: 'relative',
-              width: '100%',
-              height: '620px',
-              minHeight: '440px',
-              borderRadius: '8px',
-              overflow: 'hidden',
-              border: '1px solid #cbd5e1',
+              position: 'absolute',
+              top: '10px',
+              right: useIgnFallback ? '10px' : '56px',
+              zIndex: 500,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              flexWrap: 'wrap',
+              maxWidth: 'calc(100% - 260px)',
+              padding: '5px 10px',
+              borderRadius: '7px',
+              background: 'rgba(15, 23, 42, 0.82)',
+              color: '#ffffff',
+              fontSize: '0.72rem',
+              fontWeight: 800,
+              fontVariantNumeric: 'tabular-nums',
+              boxShadow: '0 2px 8px rgba(15, 23, 42, 0.35)',
+              backdropFilter: 'blur(4px)',
+              pointerEvents: 'none',
             }}
           >
-            {/* Bandeau discret d'état de verrouillage sur la zone */}
-            <div
+            <span>Coef {coefHeadline}</span>
+            <span style={{ opacity: 0.45 }}>·</span>
+            <span>
+              {activeWind
+                ? `${activeWindKts} nds ${activeWindComp}${activeWindSector ? ` (${activeWindSector.shortLabel})` : ''}`
+                : 'Vent —'}
+            </span>
+            <span style={{ opacity: 0.45 }}>·</span>
+            <span
               style={{
-                position: 'absolute',
-                top: '10px',
-                left: '10px',
-                zIndex: 4,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '5px 10px',
-                borderRadius: '7px',
-                background: 'rgba(15, 23, 42, 0.82)',
-                color: '#ffffff',
-                fontSize: '0.72rem',
-                fontWeight: 800,
-                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.35)',
-                backdropFilter: 'blur(4px)',
+                color: deltaBeachM < 0 ? '#fdba74' : deltaBeachM > 0 ? '#6ee7b7' : '#e2e8f0',
               }}
             >
-              <span>
-                {isViewLocked ? `🔒 Figé sur ${activeZoneFocusLabel}` : `🔓 Zone libre · Baie Lestrevet–Pentrez`}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsViewLocked(prev => {
-                    const next = !prev;
-                    if (next) {
-                      triggerCamera({ fitBounds: lockedBounds });
-                    }
-                    return next;
-                  });
-                }}
-                style={{
-                  padding: '2px 7px',
-                  borderRadius: '4px',
-                  border: '1px solid rgba(255, 255, 255, 0.3)',
-                  background: 'rgba(255, 255, 255, 0.14)',
-                  color: '#ffffff',
-                  fontSize: '0.66rem',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                {isViewLocked ? 'Déverrouiller' : 'Re-figer'}
-              </button>
-            </div>
+              {metersDeltaBadge}
+            </span>
+          </div>
 
-            {/* Rappel compact Coeff · Vent · Mètres perdus directement sur la carte */}
-            <div
-              style={{
-                position: 'absolute',
-                top: '10px',
-                right: '56px',
-                zIndex: 4,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                flexWrap: 'wrap',
-                maxWidth: 'calc(100% - 260px)',
-                padding: '5px 10px',
-                borderRadius: '7px',
-                background: 'rgba(15, 23, 42, 0.82)',
-                color: '#ffffff',
-                fontSize: '0.72rem',
-                fontWeight: 800,
-                fontVariantNumeric: 'tabular-nums',
-                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.35)',
-                backdropFilter: 'blur(4px)',
-                pointerEvents: 'none',
-              }}
-            >
-              <span>Coef {coefHeadline}</span>
-              <span style={{ opacity: 0.45 }}>·</span>
-              <span>
-                {activeWind
-                  ? `${activeWindKts} nds ${activeWindComp}${activeWindSector ? ` (${activeWindSector.shortLabel})` : ''}`
-                  : 'Vent —'}
-              </span>
-              <span style={{ opacity: 0.45 }}>·</span>
-              <span
-                style={{
-                  color: deltaBeachM < 0 ? '#fdba74' : deltaBeachM > 0 ? '#6ee7b7' : '#e2e8f0',
+          {useIgnFallback ? (
+            <>
+              <IgnSatelliteMapFallback
+                mapTypeId={mapTypeId}
+                lockedBounds={lockedBounds}
+                isViewLocked={isViewLocked}
+                cameraCommand={cameraCommand}
+                showSoftSand={showSoftSand}
+                softSandPolygon={softSandPolygon}
+                showUsableBand={showUsableBand}
+                usableBandPolygon={usableBandPolygon}
+                showWaterlines={showWaterlines}
+                deltaBandPolygon={deltaBandPolygon}
+                isSurcote={isSurcote}
+                shomWaterlinePath={shomWaterlinePath}
+                realWaterlinePath={realWaterlinePath}
+                showDuneLine={showDuneLine}
+                focusedDunePath={focusedDunePath}
+                showJeromeLimit={showJeromeLimit}
+                jeromeLimitPath={jeromeLimitPath}
+                showCadreOverlay={showCadreOverlay}
+                cadreOverlay={cadreOverlay}
+                cadrePins={cadrePins}
+                cadreKey={cadreKey}
+                showGpsLogs={showGpsLogs}
+                visibleGpsLogs={visibleGpsLogs}
+                selectedLogId={selectedLogId}
+                dateStr={dateStr}
+                probePoint={probePoint ? { lat: probePoint.lat, lng: probePoint.lng } : null}
+                onMapClick={handleCoordsClick}
+                onSelectLog={logId => {
+                  setSelectedCadrePin(null);
+                  setProbePoint(null);
+                  setSelectedLogId(logId);
                 }}
-              >
-                {metersDeltaBadge}
-              </span>
-            </div>
+                onSelectCadrePin={pin => {
+                  setSelectedLogId(null);
+                  setProbePoint(null);
+                  setSelectedCadrePin(pin);
+                }}
+              />
 
+              {/* Fiche flottante en mode IGN (Relevé GPS, Repère Cadre, ou Mesure au clic) */}
+              {(selectedLog || selectedCadrePin || probePoint) && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '12px',
+                    bottom: '28px',
+                    zIndex: 550,
+                    width: '280px',
+                    maxWidth: 'calc(100% - 24px)',
+                    background: '#ffffff',
+                    borderRadius: '10px',
+                    border: '1px solid #cbd5e1',
+                    boxShadow: '0 8px 24px rgba(15, 23, 42, 0.28)',
+                    padding: '10px 12px',
+                    fontSize: '0.76rem',
+                    color: '#0f172a',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLogId(null);
+                      setSelectedCadrePin(null);
+                      setProbePoint(null);
+                    }}
+                    aria-label="Fermer la fiche"
+                    style={{
+                      position: 'absolute',
+                      top: '6px',
+                      right: '8px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#64748b',
+                      fontSize: '0.9rem',
+                      fontWeight: 900,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ✕
+                  </button>
+
+                  {selectedLog && (() => {
+                    const dynEval = activeCadre
+                      ? evaluatePointAgainstCadre(selectedLog.latitude, selectedLog.longitude, activeCadre)
+                      : null;
+                    const resolvedDune = resolveTerrainDuneWidthM(
+                      selectedLog.latitude,
+                      selectedLog.longitude,
+                      dynEval?.widthFromDuneM,
+                      selectedLog.measuredWidthFromDuneM
+                    );
+                    const zone = classifyBayZone(
+                      selectedLog.latitude,
+                      selectedLog.longitude,
+                      dynEval?.lateralPosPct ?? selectedLog.lateralPosPct
+                    );
+                    const theoXAtLog = Math.round(
+                      estimateLitto3dWaterlineXExactM(selectedLog.theoreticalWaterHeightM, zone.zoneId)
+                    );
+                    const windKts =
+                      selectedLog.realWeatherSnapshot?.windSpeedKts ??
+                      selectedLog.weatherSnapshot?.windSpeedKts;
+                    const windComp =
+                      selectedLog.realWeatherSnapshot?.windDirectionComp ??
+                      selectedLog.weatherSnapshot?.windDirectionComp;
+                    const logDeltaM =
+                      resolvedDune.widthFromDuneM != null
+                        ? Math.round(resolvedDune.widthFromDuneM - theoXAtLog)
+                        : null;
+
+                    return (
+                      <div>
+                        <div style={{ fontWeight: 900, fontSize: '0.82rem', marginBottom: '4px', paddingRight: '18px' }}>
+                          Relevé GPS · {selectedLog.dateStr} à {selectedLog.timeStr}
+                        </div>
+                        <div>
+                          <b>Zone :</b> {zone.shortLabel} ({selectedLog.author})
+                        </div>
+                        <div>
+                          <b>Distance dune :</b>{' '}
+                          {resolvedDune.widthFromDuneM != null ? `${resolvedDune.widthFromDuneM} m` : 'N/A'}{' '}
+                          <span style={{ color: '#64748b' }}>(SHOM : {theoXAtLog} m)</span>
+                        </div>
+                        {logDeltaM != null && (
+                          <div>
+                            <b>Écart plage vs SHOM :</b>{' '}
+                            <span
+                              style={{
+                                fontWeight: 800,
+                                color: logDeltaM < 0 ? '#c2410c' : logDeltaM > 0 ? '#047857' : '#334155',
+                              }}
+                            >
+                              {logDeltaM < 0
+                                ? `−${Math.abs(logDeltaM)} m perdus`
+                                : logDeltaM > 0
+                                  ? `+${logDeltaM} m gagnés`
+                                  : '0 m (conforme SHOM)'}
+                            </span>
+                          </div>
+                        )}
+                        {selectedLog.upperSoftMarginM != null && (
+                          <div>
+                            <b>Sable mou retenu :</b> {selectedLog.upperSoftMarginM} m
+                          </div>
+                        )}
+                        <div>
+                          <b>Vent :</b> {windKts != null ? `${Math.round(windKts)} nds ${windComp || ''}` : '—'} ·{' '}
+                          <b>Précision :</b> ±{Math.round(selectedLog.accuracyM)} m
+                        </div>
+                        {selectedLog.note && (
+                          <div style={{ marginTop: '4px', color: '#334155', fontStyle: 'italic' }}>
+                            « {selectedLog.note} »
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleSnapToLogMoment(selectedLog)}
+                          style={{
+                            marginTop: '8px',
+                            width: '100%',
+                            padding: '5px 8px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            background: '#0284c7',
+                            color: '#ffffff',
+                            fontSize: '0.72rem',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Caler la carte sur ce relevé ({selectedLog.timeStr})
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {!selectedLog && selectedCadrePin && (
+                    <div>
+                      <div style={{ fontWeight: 900, paddingRight: '18px' }}>{selectedCadrePin.label}</div>
+                      <div style={{ color: '#475569', marginTop: '2px' }}>{selectedCadrePin.detail}</div>
+                    </div>
+                  )}
+
+                  {!selectedLog && !selectedCadrePin && probePoint && (
+                    <div>
+                      <div style={{ fontWeight: 900, marginBottom: '3px', paddingRight: '18px' }}>
+                        Mesure au clic
+                      </div>
+                      <div>
+                        <b>Secteur :</b> {probePoint.zoneLabel}
+                      </div>
+                      <div>
+                        <b>Distance pied de dune IGN :</b>{' '}
+                        {probePoint.distanceFromDuneM != null
+                          ? `${probePoint.distanceFromDuneM} m`
+                          : 'Hors baie'}
+                      </div>
+                      <div style={{ marginTop: '3px', fontWeight: 800, color: probePoint.statusColor }}>
+                        {probePoint.statusLabel}
+                      </div>
+                      <div style={{ marginTop: '3px', fontSize: '0.68rem', color: '#64748b', fontFamily: 'monospace' }}>
+                        {probePoint.lat.toFixed(5)}, {probePoint.lng.toFixed(5)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
             <APIProvider
               apiKey={apiKey}
               libraries={['marker']}
               language="fr"
               region="FR"
             >
-              <MapLoadStatusOverlay />
+              <MapLoadStatusOverlay onAuthOrLoadError={handleGoogleMapsFailure} />
               <GoogleMap
                 mapId="DEMO_MAP_ID"
                 internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
@@ -1846,8 +2029,8 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
                 )}
               </GoogleMap>
             </APIProvider>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Légende compacte sous la carte */}
         <div
