@@ -343,14 +343,14 @@ export const GpsWaterlineTab: React.FC<GpsWaterlineTabProps> = ({
     };
   }, [syncOfflineAndConsolidatePending]);
 
-  // Passage automatique au chargement quand la liste Firestore est prête
+  // Passage automatique au chargement quand la liste Firestore et les droits d'écriture sont prêts
   const initialAutoConsolidatedRef = useRef<boolean>(false);
   useEffect(() => {
     if (initialAutoConsolidatedRef.current) return;
-    if (!isOnline || logs.length === 0) return;
+    if (isReadOnly || !isOnline || logs.length === 0) return;
     initialAutoConsolidatedRef.current = true;
     void syncOfflineAndConsolidatePending({ silent: true });
-  }, [isOnline, logs.length, syncOfflineAndConsolidatePending]);
+  }, [isReadOnly, isOnline, logs.length, syncOfflineAndConsolidatePending]);
 
   const handleCancelGps = () => {
     gpsAbortRef.current?.abort();

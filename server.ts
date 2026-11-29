@@ -835,6 +835,38 @@ async function startServer(): Promise<void> {
             time: bestRow.row.time,
             deltaMin: Math.round((bestRow.rowMs - requestedTs) / 60000),
           };
+        } else if (wu.series?.moy?.length) {
+          let bestPt: { pt: WindsUpSeriesPoint; diffMs: number; ptMs: number; hhmm: string } | null = null;
+          for (const pt of wu.series.moy) {
+            const dUtc = new Date(pt.t);
+            const hhmm = `${String(dUtc.getUTCHours()).padStart(2, '0')}:${String(
+              dUtc.getUTCMinutes()
+            ).padStart(2, '0')}`;
+            const ptMs = parisDateTimeToMs(requestedDate, hhmm);
+            if (ptMs == null) continue;
+            const diffMs = Math.abs(ptMs - requestedTs);
+            if (diffMs <= 25 * 60 * 1000) {
+              if (pt.locked) {
+                hasLockedNearTs = true;
+              } else if (!bestPt || diffMs < bestPt.diffMs) {
+                bestPt = { pt, diffMs, ptMs, hhmm };
+              }
+            }
+          }
+          if (bestPt) {
+            const mm = wu.series.minmax.find(m => Math.abs(m.t - bestPt!.pt.t) <= 5 * 60 * 1000);
+            windsUp = {
+              status: 'ok',
+              windKts: Math.round(bestPt.pt.y),
+              minKts: mm ? Math.round(mm.low) : undefined,
+              maxKts: mm ? Math.round(mm.high) : undefined,
+              dir: bestPt.pt.o || undefined,
+              time: bestPt.hhmm,
+              deltaMin: Math.round((bestPt.ptMs - requestedTs) / 60000),
+            };
+          } else if (hasLockedNearTs || (wu.isDelayed && Date.now() - requestedTs < 2.5 * 3600 * 1000)) {
+            windsUp = { status: 'delayed_locked' };
+          }
         } else if (hasLockedNearTs || (wu.isDelayed && Date.now() - requestedTs < 2.5 * 3600 * 1000)) {
           windsUp = { status: 'delayed_locked' };
         }

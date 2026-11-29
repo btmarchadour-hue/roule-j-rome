@@ -1,4 +1,4 @@
-import { AppSettings, BeachCadreProfile, GpsWaterlineLog, TidePoint, WindPoint } from '../types';
+import { AppSettings, BeachCadreProfile, GpsWaterlineLog, TidePoint, WindPoint, WindsUpSpotData } from '../types';
 import { evaluatePointAgainstCadre } from './beachCadreEngine';
 import {
   BayZoneId,
@@ -8,6 +8,7 @@ import {
   resolveTerrainDuneWidthM,
 } from './beachOrientation';
 import { build, COEF, comp, hAt, toU, windAt } from './tides';
+import { fetchPublicWindsUpSpot66Fallback } from './windsUpFallback';
 
 const STORAGE_KEY = 'cv_waterline_gps_logs_v1';
 const OFFLINE_QUEUE_KEY = 'cv_waterline_offline_queue_v1';
@@ -468,6 +469,405 @@ export interface RealConditionsApiResponse {
   fetchedAt: string;
 }
 
+const CLIENT_COMPASS_DEG: Record<string, number> = {
+  N: 0,
+  NNE: 22.5,
+  NE: 45,
+  ENE: 67.5,
+  E: 90,
+  ESE: 112.5,
+  SE: 135,
+  SSE: 157.5,
+  S: 180,
+  SSO: 202.5,
+  SSW: 202.5,
+  SO: 225,
+  SW: 225,
+  OSO: 247.5,
+  WSW: 247.5,
+  O: 270,
+  W: 270,
+  ONO: 292.5,
+  WNW: 292.5,
+  NO: 315,
+  NW: 315,
+  NNO: 337.5,
+  NNW: 337.5,
+};
+
+function getParisDateFromTsClient(ts: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ts));
+  const y = parts.find(p => p.type === 'year')?.value || '2026';
+  const m = parts.find(p => p.type === 'month')?.value || '01';
+  const d = parts.find(p => p.type === 'day')?.value || '01';
+  return `${y}-${m}-${d}`;
+}
+
+function parisDateTimeToMsClient(dateStr: string, hhmm: string): number | null {
+  const dm = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const tm = hhmm.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!dm || !tm) return null;
+  const year = Number(dm[1]);
+  const month = Number(dm[2]);
+  const day = Number(dm[3]);
+  const hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  if (!Number.isFinite(year) || !Number.isFinite(hour)) return null;
+
+  const approxUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(approxUtc));
+
+  const pY = Number(parts.find(p => p.type === 'year')?.value);
+  const pM = Number(parts.find(p => p.type === 'month')?.value);
+  const pD = Number(parts.find(p => p.type === 'day')?.value);
+  const pH = Number(parts.find(p => p.type === 'hour')?.value) % 24;
+  const pMin = Number(parts.find(p => p.type === 'minute')?.value);
+  const parisAsUtc = Date.UTC(pY, pM - 1, pD, pH, pMin, 0);
+  const offsetMs = parisAsUtc - approxUtc;
+  return approxUtc - offsetMs;
+}
+
+const clientWindsUpCache = new Map<string, { data: WindsUpSpotData; expiresAt: number }>();
+const clientShomCache = new Map<string, { points: Array<{ ms: number; h: number }>; expiresAt: number }>();
+let clientOpenMeteoCache: {
+  timesMs: number[];
+  pressures: Array<number | null>;
+  windKts: Array<number | null>;
+  gustKts: Array<number | null>;
+  windDir: Array<number | null>;
+  expiresAt: number;
+} | null = null;
+
+async function fetchWindsUpClientCached(
+  dateStr: string,
+  forceRefresh: boolean
+): Promise<WindsUpSpotData | null> {
+  const cached = clientWindsUpCache.get(dateStr);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const proxyBase = (import.meta.env.VITE_WINDSUP_PROXY_URL || '').trim().replace(/\/+$/, '');
+  const query = `?date=${encodeURIComponent(dateStr)}${forceRefresh ? '&refresh=1' : ''}`;
+
+  if (proxyBase) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(`${proxyBase}${query}`, {
+        mode: 'cors',
+        credentials: 'omit',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as WindsUpSpotData;
+        clientWindsUpCache.set(dateStr, { data, expiresAt: Date.now() + 2 * 60 * 1000 });
+        return data;
+      }
+    } catch {
+      // Fallback sur la page publique Winds-Up
+    }
+  }
+
+  try {
+    const data = await fetchPublicWindsUpSpot66Fallback(dateStr);
+    clientWindsUpCache.set(dateStr, { data, expiresAt: Date.now() + 2 * 60 * 1000 });
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchShomBrestClientNearest(
+  ts: number
+): Promise<RealConditionsApiResponse['shomBrest']> {
+  const bucketKey = String(Math.floor(ts / (30 * 60 * 1000)));
+  const cached = clientShomCache.get(bucketKey);
+  let points = cached && cached.expiresAt > Date.now() ? cached.points : null;
+
+  if (!points) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const dtStart = new Date(ts - 90 * 60 * 1000).toISOString().slice(0, 19) + 'Z';
+      const dtEnd = new Date(ts + 90 * 60 * 1000).toISOString().slice(0, 19) + 'Z';
+      const url = `https://services.data.shom.fr/maregraphie/observation/json/3?sources=1&dtStart=${encodeURIComponent(
+        dtStart
+      )}&dtEnd=${encodeURIComponent(dtEnd)}`;
+      const res = await fetch(url, { mode: 'cors', credentials: 'omit', signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const raw = (await res.json()) as unknown;
+      const arr = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object' && Array.isArray((raw as { data?: unknown[] }).data)
+          ? (raw as { data: unknown[] }).data
+          : [];
+
+      const parsedPoints: Array<{ ms: number; h: number }> = [];
+      for (const entry of arr) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const tRaw = obj.timestamp ?? obj.date ?? obj.t;
+        const vRaw = obj.value ?? obj.height ?? obj.h;
+        const ms =
+          typeof tRaw === 'number'
+            ? tRaw < 1e12
+              ? tRaw * 1000
+              : tRaw
+            : typeof tRaw === 'string'
+              ? (() => {
+                  const trimmed = tRaw.trim();
+                  const normalized = /^\d{4}[/-]\d{2}[/-]\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(trimmed)
+                    ? trimmed.replace(/\//g, '-').replace(' ', 'T') + 'Z'
+                    : trimmed;
+                  return Date.parse(normalized);
+                })()
+              : NaN;
+        const h = typeof vRaw === 'number' ? vRaw : typeof vRaw === 'string' ? Number(vRaw) : NaN;
+        if (Number.isFinite(ms) && Number.isFinite(h)) {
+          parsedPoints.push({ ms, h });
+        }
+      }
+      parsedPoints.sort((a, b) => a.ms - b.ms);
+      points = parsedPoints;
+      clientShomCache.set(bucketKey, { points, expiresAt: Date.now() + 15 * 60 * 1000 });
+    } catch {
+      return null;
+    }
+  }
+
+  if (!points || points.length === 0) return null;
+  let closest = points[0];
+  let bestDiff = Math.abs(closest.ms - ts);
+  for (const p of points) {
+    const diff = Math.abs(p.ms - ts);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closest = p;
+    }
+  }
+  if (bestDiff > 35 * 60 * 1000) return null;
+
+  return {
+    station: 'Brest (SHOM REFMAR)',
+    waterHeightM: Number(closest.h.toFixed(2)),
+    obsTimeIso: new Date(closest.ms).toISOString(),
+    deltaMin: Math.round((closest.ms - ts) / 60000),
+  };
+}
+
+async function fetchOpenMeteoFallbackNearest(
+  ts: number
+): Promise<RealConditionsApiResponse['metar']> {
+  if (Date.now() - ts > 15 * 24 * 3600 * 1000) return null;
+
+  if (!clientOpenMeteoCache || Date.now() >= clientOpenMeteoCache.expiresAt) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const url =
+        'https://api.open-meteo.com/v1/forecast?latitude=48.18&longitude=-4.29&hourly=pressure_msl,wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&past_days=14&forecast_days=1&timezone=UTC';
+      const res = await fetch(url, { mode: 'cors', credentials: 'omit', signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        hourly?: {
+          time?: string[];
+          pressure_msl?: Array<number | null>;
+          wind_speed_10m?: Array<number | null>;
+          wind_gusts_10m?: Array<number | null>;
+          wind_direction_10m?: Array<number | null>;
+        };
+      };
+      const times = json.hourly?.time || [];
+      if (!times.length) return null;
+      clientOpenMeteoCache = {
+        timesMs: times.map(t => Date.parse(t.endsWith('Z') ? t : `${t}Z`)),
+        pressures: json.hourly?.pressure_msl || [],
+        windKts: json.hourly?.wind_speed_10m || [],
+        gustKts: json.hourly?.wind_gusts_10m || [],
+        windDir: json.hourly?.wind_direction_10m || [],
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const c = clientOpenMeteoCache;
+  if (!c || !c.timesMs.length) return null;
+  let bestIdx = -1;
+  let bestDiff = Infinity;
+  for (let i = 0; i < c.timesMs.length; i++) {
+    const tMs = c.timesMs[i];
+    if (!Number.isFinite(tMs)) continue;
+    const diff = Math.abs(tMs - ts);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx === -1 || bestDiff > 90 * 60 * 1000) return null;
+
+  const p = c.pressures[bestIdx];
+  const w = c.windKts[bestIdx];
+  const g = c.gustKts[bestIdx];
+  const d = c.windDir[bestIdx];
+  if (p == null && w == null) return null;
+
+  return {
+    station: 'Pentrez (Open-Meteo)',
+    pressureHpa: p != null && Number.isFinite(p) ? Math.round(p) : undefined,
+    windKts: w != null && Number.isFinite(w) ? Math.round(w) : undefined,
+    gustKts: g != null && Number.isFinite(g) ? Math.round(g) : undefined,
+    windDirDeg: d != null && Number.isFinite(d) ? Math.round(d) : undefined,
+    obsTimeIso: new Date(c.timesMs[bestIdx]).toISOString(),
+    deltaMin: Math.round((c.timesMs[bestIdx] - ts) / 60000),
+  };
+}
+
+async function fetchRealConditionsClientFallback(
+  timestampMs: number,
+  forceRefresh: boolean
+): Promise<RealConditionsApiResponse | null> {
+  const requestedDate = getParisDateFromTsClient(timestampMs);
+  const [wuRes, shomRes, omRes] = await Promise.allSettled([
+    fetchWindsUpClientCached(requestedDate, forceRefresh),
+    fetchShomBrestClientNearest(timestampMs),
+    fetchOpenMeteoFallbackNearest(timestampMs),
+  ]);
+
+  let windsUp: RealConditionsApiResponse['windsUp'] = { status: 'unavailable' };
+  const wu = wuRes.status === 'fulfilled' ? wuRes.value : null;
+
+  if (wu) {
+    if (wu.sensorOffline) {
+      windsUp = { status: 'offline' };
+    } else {
+      let bestRow: {
+        row: WindsUpSpotData['rows'][number];
+        diffMs: number;
+        rowMs: number;
+      } | null = null;
+      let hasLockedNearTs = false;
+
+      for (const r of wu.rows) {
+        const rMs = parisDateTimeToMsClient(requestedDate, r.time);
+        if (rMs == null) continue;
+        const diffMs = Math.abs(rMs - timestampMs);
+        if (diffMs <= 25 * 60 * 1000) {
+          if (r.locked || r.moy == null) {
+            hasLockedNearTs = true;
+          } else if (!bestRow || diffMs < bestRow.diffMs) {
+            bestRow = { row: r, diffMs, rowMs: rMs };
+          }
+        }
+      }
+
+      if (bestRow) {
+        const dirClean = bestRow.row.dir || undefined;
+        const degVal =
+          bestRow.row.deg ??
+          (dirClean ? CLIENT_COMPASS_DEG[dirClean.toUpperCase()] : undefined);
+        windsUp = {
+          status: 'ok',
+          windKts: bestRow.row.moy ?? undefined,
+          minKts: bestRow.row.min ?? undefined,
+          maxKts: bestRow.row.max ?? undefined,
+          dir: dirClean,
+          deg: degVal,
+          time: bestRow.row.time,
+          deltaMin: Math.round((bestRow.rowMs - timestampMs) / 60000),
+        };
+      } else if (wu.series?.moy?.length) {
+        // Secours sur la série graphique complète de la journée si le tableau HTML ne garde que les 3 dernières heures
+        let bestPt: {
+          pt: WindsUpSpotData['series']['moy'][number];
+          diffMs: number;
+          ptMs: number;
+          hhmm: string;
+        } | null = null;
+
+        for (const pt of wu.series.moy) {
+          const dUtc = new Date(pt.t);
+          const hhmm = `${String(dUtc.getUTCHours()).padStart(2, '0')}:${String(
+            dUtc.getUTCMinutes()
+          ).padStart(2, '0')}`;
+          const ptMs = parisDateTimeToMsClient(requestedDate, hhmm);
+          if (ptMs == null) continue;
+          const diffMs = Math.abs(ptMs - timestampMs);
+          if (diffMs <= 25 * 60 * 1000) {
+            if (pt.locked) {
+              hasLockedNearTs = true;
+            } else if (!bestPt || diffMs < bestPt.diffMs) {
+              bestPt = { pt, diffMs, ptMs, hhmm };
+            }
+          }
+        }
+
+        if (bestPt) {
+          const mm = wu.series.minmax.find(m => Math.abs(m.t - bestPt!.pt.t) <= 5 * 60 * 1000);
+          const dirClean = bestPt.pt.o || undefined;
+          const degVal = dirClean ? CLIENT_COMPASS_DEG[dirClean.toUpperCase()] : undefined;
+          windsUp = {
+            status: 'ok',
+            windKts: Math.round(bestPt.pt.y),
+            minKts: mm ? Math.round(mm.low) : undefined,
+            maxKts: mm ? Math.round(mm.high) : undefined,
+            dir: dirClean,
+            deg: degVal,
+            time: bestPt.hhmm,
+            deltaMin: Math.round((bestPt.ptMs - timestampMs) / 60000),
+          };
+        } else if (
+          hasLockedNearTs ||
+          (wu.isDelayed && Date.now() - timestampMs < 2.5 * 3600 * 1000)
+        ) {
+          windsUp = { status: 'delayed_locked' };
+        }
+      } else if (
+        hasLockedNearTs ||
+        (wu.isDelayed && Date.now() - timestampMs < 2.5 * 3600 * 1000)
+      ) {
+        windsUp = { status: 'delayed_locked' };
+      }
+    }
+  }
+
+  const shomBrest = shomRes.status === 'fulfilled' ? shomRes.value : null;
+  const metar = omRes.status === 'fulfilled' ? omRes.value : null;
+
+  if (windsUp.status === 'unavailable' && !shomBrest && !metar) {
+    return null;
+  }
+
+  return {
+    requestedTs: timestampMs,
+    requestedDate,
+    windsUp,
+    metar,
+    shomBrest,
+    candhis: null,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
 export async function fetchRealConditionsAt(
   timestampMs: number,
   forceRefresh = false
@@ -475,23 +875,34 @@ export async function fetchRealConditionsAt(
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return null;
   }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const url = `./api/real-conditions?ts=${encodeURIComponent(String(timestampMs))}${
-      forceRefresh ? '&refresh=1' : ''
-    }`;
-    const res = await fetch(url, {
-      credentials: 'same-origin',
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    const ct = res.headers.get('content-type') || '';
-    if (!res.ok || !ct.includes('application/json')) return null;
-    return (await res.json()) as RealConditionsApiResponse;
-  } catch {
-    return null;
+
+  const isStaticGitHubPages =
+    typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
+
+  // 1. Sur serveur Express (dev/prod Node), utiliser la route backend /api/real-conditions
+  if (!isStaticGitHubPages) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const url = `./api/real-conditions?ts=${encodeURIComponent(String(timestampMs))}${
+        forceRefresh ? '&refresh=1' : ''
+      }`;
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        return (await res.json()) as RealConditionsApiResponse;
+      }
+    } catch {
+      // Basculer sur le mode direct client (GitHub Pages / statique)
+    }
   }
+
+  // 2. Fallback direct navigateur (GitHub Pages : Winds-Up proxy/public + SHOM Brest + Open-Meteo)
+  return fetchRealConditionsClientFallback(timestampMs, forceRefresh);
 }
 
 export function applyRealConditionsToLog(
