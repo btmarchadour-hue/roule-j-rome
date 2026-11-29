@@ -3378,7 +3378,17 @@ export const App: React.FC = () => {
             customSlotsMap={customSlotsMap}
             observations={observations}
             isReadOnly={isAdminLocked}
+            unreadBenoitCount={
+              teamNotes.filter(n => {
+                if (n.isResolved) return false;
+                const low = (n.author || '').toLowerCase();
+                return !(low.includes('jérôme') || low.includes('jerome'));
+              }).length
+            }
+            canAccessHypothesesTab={canAccessHypothesesTab}
             onSaveSlotBookings={handleSaveSlotBookings}
+            onSaveDayValidation={persistDayValidation}
+            onAddCustomNonPublishReason={handleAddCustomNonPublishReason}
             onOpenExpressRex={ds => setExpressRexDate(ds)}
             onOpenObservationModal={slot => setActiveObservationSlot(slot)}
             onOpenGpsTab={() => {
@@ -3386,6 +3396,18 @@ export const App: React.FC = () => {
               handleTabChange(7);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            onOpenCycle1Day={ds => {
+              setSelectedDate(ds);
+              setViewMode('cockpit');
+              handleTabChange(1);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenNotesTab={() => {
+              setViewMode('cockpit');
+              handleTabChange(6);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenExchange={() => setIsExchangeModalOpen(true)}
             onSwitchToCockpit={() => {
               setViewMode('cockpit');
               setActiveTab(2);

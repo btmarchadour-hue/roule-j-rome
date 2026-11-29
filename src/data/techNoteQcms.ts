@@ -20,6 +20,7 @@ export interface TechNoteQcmDefinition {
   title: string;
   subtitle: string;
   accentColor: string;
+  closedByDefault?: boolean;
   contextTitle: string;
   contextBullets: string[];
   exampleImageUrl?: string;
@@ -217,6 +218,7 @@ export const TECH_NOTE_QCMS: Record<string, TechNoteQcmDefinition> = {
     title: 'QCM · Créneaux Simultanés d’Été & Multi-Moniteurs',
     subtitle: 'Cas type : 2 séances sur la même tranche horaire (ex. 15h Jérôme + 15h Katleen)',
     accentColor: '#7c3aed',
+    closedByDefault: true,
     contextTitle: '☀️ Pourquoi ce cadrage est nécessaire avant l’été ?',
     contextBullets: [
       'Aujourd’hui dans le moteur, chaque créneau est identifié uniquement par son heure de début (ex. 15:00) avec une règle de 12 chars max / moniteur.',
@@ -401,6 +403,7 @@ export const TECH_NOTE_QCMS: Record<string, TechNoteQcmDefinition> = {
     title: 'QCM · Orientation Plage, Balise Pentrez vs Lestrevet & Zones GPS',
     subtitle: 'Calage des secteurs de vent (~335°/155°), de la houle OSO et des 3 zones de la baie',
     accentColor: '#0284c7',
+    closedByDefault: true,
     contextTitle: '📍 Repères du plan de la baie (Pentrez ↔ Lestrevet)',
     contextBullets: [
       'Axe réel de la plage : NNO ↔ SSE (~335° / 155°), ouvert face à l’OSO (~245°) sur la baie de Douarnenez.',
@@ -568,6 +571,7 @@ export const TECH_NOTE_QCMS: Record<string, TechNoteQcmDefinition> = {
     title: 'Revue · Ergonomie Terrain & Simplification (Vue Jérôme)',
     subtitle: '5 points de simplification à arbitrer ensemble après premier usage sur le terrain',
     accentColor: '#0284c7',
+    closedByDefault: true,
     contextTitle: '📱 Pourquoi passer ces 5 points en revue ?',
     contextBullets: [
       'Plusieurs informations (PM/BM, vent texte, exports CSV, réglages) se répètent encore entre le haut et le bas des écrans.',

@@ -1,15 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AppSettings,
   CancellationReason,
   CustomSlotsMap,
   SlotObservation,
   TidePoint,
+  ValidationDayRecord,
   ValidationsMap,
   WindPoint,
   WindStat,
 } from '../types';
-import { AgendaBookingItem } from '../utils/firebaseSync';
+import {
+  AgendaBookingItem,
+  DataAuditSignOffMap,
+  ProcessedTechNotesMap,
+  setTechNoteProcessedInFirestore,
+  subscribeToDataAudit,
+  subscribeToProcessedTechNotes,
+  subscribeToTechNoteQcms,
+  TechNoteQcmMap,
+} from '../utils/firebaseSync';
 import {
   COEF,
   dayFocus,
@@ -31,8 +41,12 @@ import {
 } from '../utils/cycleHelpers';
 import { classifyWindSector } from '../utils/beachOrientation';
 import { computeTideCycleForSlot } from '../utils/waterlineGpsEngine';
+import { buildDataAuditReport } from '../utils/dataAuditEngine';
+import { TECH_NOTE_QCMS } from '../data/techNoteQcms';
 import { WindsUpBaliseCard } from './WindsUpBaliseCard';
+import { WindguruTable } from './WindguruTable';
 import { SlotBookingsModal } from './SlotBookingsModal';
+import { DataAuditReconciliationModal } from './DataAuditReconciliationModal';
 
 interface TerrainBriefingViewProps {
   dateStr: string;
@@ -48,6 +62,8 @@ interface TerrainBriefingViewProps {
   customSlotsMap: CustomSlotsMap;
   observations: SlotObservation[];
   isReadOnly?: boolean;
+  unreadBenoitCount?: number;
+  canAccessHypothesesTab?: boolean;
   onSaveSlotBookings?: (
     ds: string,
     slotKey: string,
@@ -55,6 +71,8 @@ interface TerrainBriefingViewProps {
     slotEnd: string,
     bookings: AgendaBookingItem[]
   ) => void;
+  onSaveDayValidation?: (ds: string, record: ValidationDayRecord | null) => void;
+  onAddCustomNonPublishReason?: (reason: string) => void;
   onOpenExpressRex: (ds: string) => void;
   onOpenObservationModal?: (slot: {
     dateStr: string;
@@ -70,6 +88,9 @@ interface TerrainBriefingViewProps {
     defaultCancellationReason?: CancellationReason;
   }) => void;
   onOpenGpsTab: () => void;
+  onOpenCycle1Day?: (ds: string) => void;
+  onOpenNotesTab?: () => void;
+  onOpenExchange?: () => void;
   onSwitchToCockpit: () => void;
 }
 
@@ -117,6 +138,11 @@ function formatDayTitle(ds: string): string {
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
+function formatShortDateFr(ds: string): string {
+  const [, m, d] = ds.split('-');
+  return d && m ? `${d}/${m}` : ds;
+}
+
 export const TerrainBriefingView: React.FC<TerrainBriefingViewProps> = ({
   dateStr,
   onChangeDate,
@@ -131,13 +157,26 @@ export const TerrainBriefingView: React.FC<TerrainBriefingViewProps> = ({
   customSlotsMap,
   observations,
   isReadOnly = false,
+  unreadBenoitCount = 0,
+  canAccessHypothesesTab = false,
   onSaveSlotBookings,
+  onSaveDayValidation,
+  onAddCustomNonPublishReason,
   onOpenExpressRex,
   onOpenObservationModal,
   onOpenGpsTab,
+  onOpenCycle1Day,
+  onOpenNotesTab,
+  onOpenExchange,
   onSwitchToCockpit,
 }) => {
   const [showHiddenSlots, setShowHiddenSlots] = useState(false);
+  const [showWindsUpLive, setShowWindsUpLive] = useState(false);
+  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
+  const [auditMap, setAuditMap] = useState<DataAuditSignOffMap>({});
+  const [processedNotesMap, setProcessedNotesMap] = useState<ProcessedTechNotesMap>({});
+  const [qcmMap, setQcmMap] = useState<TechNoteQcmMap>({});
+  const [closingQcmId, setClosingQcmId] = useState<string | null>(null);
   const [activeBookingSlot, setActiveBookingSlot] = useState<{
     slotKey: string;
     slotStart: string;
@@ -151,10 +190,22 @@ export const TerrainBriefingView: React.FC<TerrainBriefingViewProps> = ({
     secondaryFormula?: string;
   } | null>(null);
 
+  useEffect(() => {
+    const unsubAudit = subscribeToDataAudit(remote => setAuditMap(remote));
+    const unsubNotes = subscribeToProcessedTechNotes(remote => setProcessedNotesMap(remote));
+    const unsubQcms = subscribeToTechNoteQcms(remote => setQcmMap(remote));
+    return () => {
+      unsubAudit();
+      unsubNotes();
+      unsubQcms();
+    };
+  }, []);
+
   const todayRaw = tdy();
   const todayDs = todayRaw < minDs ? minDs : todayRaw > maxDs ? maxDs : todayRaw;
   const tomorrowDs = shiftDate(todayDs, 1);
   const dayAfterDs = shiftDate(todayDs, 2);
+  const isFutureDate = dateStr > todayDs;
 
   const focusData = useMemo(
     () =>
@@ -253,6 +304,143 @@ export const TerrainBriefingView: React.FC<TerrainBriefingViewProps> = ({
     () => activeSlots.filter(s => !s.obs).length,
     [activeSlots]
   );
+
+  // 1. Audit de cohérence des données (questions en attente pour Jérôme)
+  const dataAuditReport = useMemo(
+    () =>
+      buildDataAuditReport({
+        validations,
+        observations,
+        bookingsMap,
+        customSlotsMap,
+        auditMap,
+        settings,
+        EX,
+        windList,
+      }),
+    [validations, observations, bookingsMap, customSlotsMap, auditMap, settings, EX, windList]
+  );
+
+  // 2. QCM / Notes techniques non encore clôturés (hors QCM déjà 100 % appliqués)
+  const pendingQcms = useMemo(() => {
+    if (!canAccessHypothesesTab) return [];
+    return Object.values(TECH_NOTE_QCMS)
+      .filter(def => {
+        if (def.closedByDefault) return false;
+        if (processedNotesMap[def.noteId]?.isProcessed) return false;
+        const sub = qcmMap[def.noteId];
+        const safeAnswers = sub?.answers && typeof sub.answers === 'object' ? sub.answers : {};
+        const answeredCount =
+          typeof sub?.answeredCount === 'number'
+            ? sub.answeredCount
+            : Object.values(safeAnswers).filter(v => Array.isArray(v) && v.length > 0).length;
+        return answeredCount < def.questions.length;
+      })
+      .map(def => {
+        const sub = qcmMap[def.noteId];
+        const safeAnswers = sub?.answers && typeof sub.answers === 'object' ? sub.answers : {};
+        const answeredCount =
+          typeof sub?.answeredCount === 'number'
+            ? sub.answeredCount
+            : Object.values(safeAnswers).filter(v => Array.isArray(v) && v.length > 0).length;
+        return {
+          def,
+          answeredCount,
+          totalQuestions: def.questions.length,
+        };
+      });
+  }, [canAccessHypothesesTab, processedNotesMap, qcmMap]);
+
+  const handleCloseQcm = async (noteId: string) => {
+    if (isReadOnly || closingQcmId) return;
+    setClosingQcmId(noteId);
+    try {
+      await setTechNoteProcessedInFirestore(
+        noteId,
+        true,
+        undefined,
+        'QCM clôturé depuis le Mode Terrain'
+      );
+      setProcessedNotesMap(prev => ({
+        ...prev,
+        [noteId]: {
+          isProcessed: true,
+          processedAt: Date.now(),
+          resolutionNote: 'QCM clôturé depuis le Mode Terrain',
+        },
+      }));
+    } catch {
+      // Erreur déjà journalisée côté sync
+    } finally {
+      setClosingQcmId(null);
+    }
+  };
+
+  // 3. Jours à venir (7 prochains jours) sans validation Cycle 1 alors qu'il y a des créneaux possibles
+  const pendingCycle1Days = useMemo(() => {
+    const out: Array<{ ds: string; slotsCount: number }> = [];
+    for (let delta = 0; delta < 7; delta++) {
+      const ds = shiftDate(todayDs, delta);
+      const rec = validations[ds];
+      if (rec && rec.items && rec.items.length > 0) continue;
+      const f = dayFocus(ds, settings, tideW, first, last, windList, customSlotsMap);
+      if (f.list.length > 0) {
+        out.push({ ds, slotsCount: f.list.length });
+      }
+    }
+    return out;
+  }, [todayDs, validations, settings, tideW, first, last, windList, customSlotsMap]);
+
+  // 4. Bilans REX en attente sur les 14 derniers jours (jusqu'à aujourd'hui) pour les séances publiées
+  const pendingRexDays = useMemo(() => {
+    const minLookbackDs = shiftDate(todayDs, -14);
+    const out: Array<{ ds: string; count: number }> = [];
+    const seenDates = new Set<string>();
+
+    const checkDate = (ds: string) => {
+      if (seenDates.has(ds) || ds > todayDs || ds < minLookbackDs) return;
+      seenDates.add(ds);
+      const rec = validations[ds];
+      if (!rec?.items?.length) return;
+      const dayObs = observations.filter(o => o.ds === ds);
+      const publishedItems = rec.items.filter(it => {
+        const c1 = getEffectiveCycle1Status(it);
+        return c1 === 'published';
+      });
+      const unclosed = publishedItems.filter(it => {
+        const startNorm = (it.actualStart || it.s || '').replace('h', ':');
+        const hasObs = dayObs.some(
+          o =>
+            o.slotKey === it.k ||
+            (o.slotStart && o.slotStart.replace('h', ':') === startNorm)
+        );
+        return !hasObs;
+      });
+      if (unclosed.length > 0) {
+        out.push({ ds, count: unclosed.length });
+      }
+    };
+
+    checkDate(todayDs);
+    Object.keys(validations)
+      .filter(ds => ds <= todayDs && ds >= minLookbackDs)
+      .sort((a, b) => b.localeCompare(a))
+      .forEach(checkDate);
+
+    return out;
+  }, [todayDs, validations, observations]);
+
+  const totalPendingRexSlots = useMemo(
+    () => pendingRexDays.reduce((acc, d) => acc + d.count, 0),
+    [pendingRexDays]
+  );
+
+  const totalPendingValidations =
+    pendingCycle1Days.length +
+    totalPendingRexSlots +
+    dataAuditReport.pendingActionCount +
+    pendingQcms.length +
+    unreadBenoitCount;
 
   const dayLowTides = useMemo(() => {
     const startU = toU(focusData.y, focusData.m, focusData.d, 0);
@@ -520,8 +708,367 @@ export const TerrainBriefingView: React.FC<TerrainBriefingViewProps> = ({
         </div>
       </section>
 
-      {/* Balise Winds-Up en direct */}
-      <WindsUpBaliseCard dateStr={dateStr} settings={settings} />
+      {/* Bloc direct : Ce qui est en attente de validation par Jérôme */}
+      <section
+        className="card"
+        style={{
+          margin: 0,
+          padding: '12px 14px',
+          border:
+            totalPendingValidations > 0
+              ? '1.5px solid #f59e0b'
+              : '1.5px solid #86efac',
+          background: totalPendingValidations > 0 ? '#fffbeb' : '#f0fdf4',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+            marginBottom: totalPendingValidations > 0 ? '10px' : 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '1.05rem' }}>
+              {totalPendingValidations > 0 ? '📋' : '✅'}
+            </span>
+            <span
+              style={{
+                fontSize: '0.92rem',
+                fontWeight: 900,
+                color: totalPendingValidations > 0 ? '#92400e' : '#166534',
+              }}
+            >
+              {totalPendingValidations > 0
+                ? 'En attente de validation (Jérôme)'
+                : 'Tout est à jour · Rien en attente de ta validation'}
+            </span>
+          </div>
+          {totalPendingValidations > 0 && (
+            <span
+              style={{
+                background: '#d97706',
+                color: '#ffffff',
+                borderRadius: '8px',
+                padding: '2px 9px',
+                fontSize: '0.72rem',
+                fontWeight: 900,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {totalPendingValidations} point{totalPendingValidations > 1 ? 's' : ''}
+            </span>
+          )}
+        </div>
+
+        {totalPendingValidations > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+            {pendingRexDays.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  background: '#ffffff',
+                  border: '1px solid #fde68a',
+                  borderRadius: '9px',
+                  padding: '8px 10px',
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: '#0f172a', lineHeight: 1.35 }}>
+                  <div style={{ fontWeight: 800 }}>
+                    ⚡ {totalPendingRexSlots} bilan{totalPendingRexSlots > 1 ? 's' : ''} REX à clôturer
+                  </div>
+                  <div style={{ fontSize: '0.71rem', color: '#64748b' }}>
+                    Jours concernés :{' '}
+                    {pendingRexDays
+                      .slice(0, 4)
+                      .map(d => `${formatShortDateFr(d.ds)} (${d.count})`)
+                      .join(' · ')}
+                    {pendingRexDays.length > 4 ? ` · +${pendingRexDays.length - 4}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenExpressRex(pendingRexDays[0].ds)}
+                  style={{
+                    minHeight: '34px',
+                    padding: '5px 11px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    background: '#0f766e',
+                    color: '#ffffff',
+                    fontSize: '0.74rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Clôturer ({formatShortDateFr(pendingRexDays[0].ds)})
+                </button>
+              </div>
+            )}
+
+            {pendingCycle1Days.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  background: '#ffffff',
+                  border: '1px solid #fde68a',
+                  borderRadius: '9px',
+                  padding: '8px 10px',
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: '#0f172a', lineHeight: 1.35 }}>
+                  <div style={{ fontWeight: 800 }}>
+                    ⏳ {pendingCycle1Days.length} jour{pendingCycle1Days.length > 1 ? 's' : ''} à valider au planning (7 prochains jours)
+                  </div>
+                  <div style={{ fontSize: '0.71rem', color: '#64748b' }}>
+                    Dates :{' '}
+                    {pendingCycle1Days
+                      .slice(0, 5)
+                      .map(d => formatShortDateFr(d.ds))
+                      .join(' · ')}
+                  </div>
+                </div>
+                {onOpenCycle1Day && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCycle1Day(pendingCycle1Days[0].ds)}
+                    style={{
+                      minHeight: '34px',
+                      padding: '5px 11px',
+                      borderRadius: '7px',
+                      border: 'none',
+                      background: '#0284c7',
+                      color: '#ffffff',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Valider ({formatShortDateFr(pendingCycle1Days[0].ds)})
+                  </button>
+                )}
+              </div>
+            )}
+
+            {dataAuditReport.pendingActionCount > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  background: '#ffffff',
+                  border: '1px solid #fde68a',
+                  borderRadius: '9px',
+                  padding: '8px 10px',
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: '#0f172a', lineHeight: 1.35 }}>
+                  <div style={{ fontWeight: 800 }}>
+                    🧭 {dataAuditReport.pendingActionCount} question{dataAuditReport.pendingActionCount > 1 ? 's' : ''} de mise en cohérence
+                  </div>
+                  <div style={{ fontSize: '0.71rem', color: '#64748b' }}>
+                    Écarts simples entre planning et bilans à trancher en 1 clic
+                  </div>
+                </div>
+                {onSaveDayValidation && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAuditModalOpen(true)}
+                    style={{
+                      minHeight: '34px',
+                      padding: '5px 11px',
+                      borderRadius: '7px',
+                      border: 'none',
+                      background: '#b45309',
+                      color: '#ffffff',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Répondre
+                  </button>
+                )}
+              </div>
+            )}
+
+            {pendingQcms.map(({ def, answeredCount, totalQuestions }) => (
+              <div
+                key={def.noteId}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  background: '#ffffff',
+                  border: '1px solid #fde68a',
+                  borderRadius: '9px',
+                  padding: '8px 10px',
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: '#0f172a', lineHeight: 1.35, flex: '1 1 200px' }}>
+                  <div style={{ fontWeight: 800 }}>
+                    💡 {def.title}
+                  </div>
+                  <div style={{ fontSize: '0.71rem', color: '#64748b' }}>
+                    {answeredCount > 0
+                      ? `${answeredCount}/${totalQuestions} réponses enregistrées · À clôturer ou compléter`
+                      : `QCM à valider ou clôturer (${totalQuestions} questions)`}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {onOpenNotesTab && (
+                    <button
+                      type="button"
+                      onClick={onOpenNotesTab}
+                      style={{
+                        minHeight: '34px',
+                        padding: '5px 11px',
+                        borderRadius: '7px',
+                        border: 'none',
+                        background: '#7c3aed',
+                        color: '#ffffff',
+                        fontSize: '0.74rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Ouvrir
+                    </button>
+                  )}
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      disabled={closingQcmId === def.noteId}
+                      onClick={() => handleCloseQcm(def.noteId)}
+                      title="Clôturer ce QCM et le retirer des éléments en attente"
+                      style={{
+                        minHeight: '34px',
+                        padding: '5px 11px',
+                        borderRadius: '7px',
+                        border: '1.5px solid #16a34a',
+                        background: '#f0fdf4',
+                        color: '#15803d',
+                        fontSize: '0.74rem',
+                        fontWeight: 800,
+                        cursor: closingQcmId === def.noteId ? 'wait' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {closingQcmId === def.noteId ? 'Clôture…' : '✓ Clôturer'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {unreadBenoitCount > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  background: '#ffffff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '9px',
+                  padding: '8px 10px',
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', color: '#0f172a', lineHeight: 1.35 }}>
+                  <div style={{ fontWeight: 800 }}>
+                    💬 {unreadBenoitCount} message{unreadBenoitCount > 1 ? 's' : ''} de Benoît en attente de réponse
+                  </div>
+                  <div style={{ fontSize: '0.71rem', color: '#64748b' }}>
+                    Carnet de liaison Ben ↔ Jérôme
+                  </div>
+                </div>
+                {onOpenExchange && (
+                  <button
+                    type="button"
+                    onClick={onOpenExchange}
+                    style={{
+                      minHeight: '34px',
+                      padding: '5px 11px',
+                      borderRadius: '7px',
+                      border: 'none',
+                      background: '#0369a1',
+                      color: '#ffffff',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Lire / Répondre
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Prévisions météo horaires (AROME / Global / Houle / Fenêtre plage découverte) — pertinent pour Aujourd'hui, Demain, J+2… */}
+      <WindguruTable
+        dateStr={dateStr}
+        settings={settings}
+        EX={EX}
+        windList={windList}
+      />
+
+      {/* Balise réelle Winds-Up : uniquement pour aujourd'hui ou le passé (jamais de prévision), repliée par défaut */}
+      {!isFutureDate && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <button
+            type="button"
+            onClick={() => setShowWindsUpLive(v => !v)}
+            style={{
+              width: '100%',
+              minHeight: '40px',
+              padding: '8px 12px',
+              borderRadius: '10px',
+              border: '1px solid #cbd5e1',
+              background: showWindsUpLive ? '#f0f9ff' : '#ffffff',
+              color: '#334155',
+              fontSize: '0.78rem',
+              fontWeight: 800,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <span>
+              📡 Balise réelle Winds-Up (relevé direct / historique, sans prévision)
+            </span>
+            <span style={{ color: '#0284c7' }}>
+              {showWindsUpLive ? 'Masquer ▲' : 'Afficher ▼'}
+            </span>
+          </button>
+          {showWindsUpLive && <WindsUpBaliseCard dateStr={dateStr} settings={settings} />}
+        </div>
+      )}
 
       {/* Cartes des créneaux du jour (format large lisible plein soleil) */}
       <section
@@ -880,6 +1427,22 @@ export const TerrainBriefingView: React.FC<TerrainBriefingViewProps> = ({
           secondaryQualification={activeBookingSlot.secondaryQualification}
           secondaryActualEnd={activeBookingSlot.secondaryActualEnd}
           secondaryFormula={activeBookingSlot.secondaryFormula}
+        />
+      )}
+      {/* Modale de mise en cohérence ouverte directement depuis le Mode Terrain */}
+      {onSaveDayValidation && (
+        <DataAuditReconciliationModal
+          isOpen={isAuditModalOpen}
+          onClose={() => setIsAuditModalOpen(false)}
+          report={dataAuditReport}
+          validations={validations}
+          customNonPublishReasons={settings?.customNonPublishReasons}
+          settings={settings}
+          EX={EX}
+          windList={windList}
+          customSlotsMap={customSlotsMap}
+          onSaveDayValidation={onSaveDayValidation}
+          onAddCustomNonPublishReason={onAddCustomNonPublishReason}
         />
       )}
     </div>

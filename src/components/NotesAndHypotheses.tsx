@@ -747,6 +747,59 @@ export const NotesAndHypotheses: React.FC<NotesAndHypothesesProps> = ({
     }
   };
 
+  const handleSaveAndCloseQcm = async () => {
+    if (!activeQcmDef) return;
+    setIsSavingQcm(true);
+    setQcmSaveError(null);
+    const totalQuestions = activeQcmDef.questions.length;
+    const answeredCount = activeQcmDef.questions.filter(
+      q => (qcmDraftAnswers[q.id]?.length || 0) > 0
+    ).length;
+    const hasNotes = Object.values(qcmDraftNotes).some(
+      v => typeof v === 'string' && v.trim().length > 0
+    );
+
+    try {
+      if (answeredCount > 0 || hasNotes) {
+        const submission: TechNoteQcmSubmission = {
+          noteId: activeQcmDef.noteId,
+          answers: qcmDraftAnswers,
+          notes: qcmDraftNotes,
+          respondent: qcmRespondent || 'Jérôme',
+          submittedAt: Date.now(),
+          answeredCount,
+          totalQuestions,
+        };
+        await saveTechNoteQcmToFirestore(activeQcmDef.noteId, submission);
+        setQcmMap(prev => {
+          const next = { ...prev, [activeQcmDef.noteId]: submission };
+          try {
+            localStorage.setItem(QCM_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+
+      await setTechNoteProcessedInFirestore(
+        activeQcmDef.noteId,
+        true,
+        qcmRespondent || getActiveInstructor(),
+        answeredCount > 0
+          ? `QCM clôturé (${answeredCount}/${totalQuestions} réponses)`
+          : 'QCM clôturé'
+      );
+      setActiveQcmDef(null);
+    } catch (err) {
+      setQcmSaveError(
+        'Impossible de clôturer le QCM pour le moment : ' + ((err as Error)?.message || 'erreur réseau')
+      );
+    } finally {
+      setIsSavingQcm(false);
+    }
+  };
+
   const handleResetQcmById = async (noteId: string) => {
     setResettingQcmNoteId(noteId);
     setQcmSaveError(null);
@@ -1355,7 +1408,7 @@ export const NotesAndHypotheses: React.FC<NotesAndHypothesesProps> = ({
                         }}
                       >
                         <span>✓</span>
-                        <span>Traitée</span>
+                        <span>{qcmDef ? 'Clôturer' : 'Traitée'}</span>
                       </button>
                     ) : (
                       <button
@@ -2036,6 +2089,31 @@ export const NotesAndHypotheses: React.FC<NotesAndHypothesesProps> = ({
                   <span>✓</span>
                   <span>{isSavingQcm ? 'Enregistrement…' : 'Enregistrer mes réponses'}</span>
                 </button>
+                {!processedMap[activeQcmDef.noteId]?.isProcessed && (
+                  <button
+                    type="button"
+                    disabled={isSavingQcm}
+                    onClick={handleSaveAndCloseQcm}
+                    style={{
+                      padding: '9px 16px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: '#16a34a',
+                      color: '#ffffff',
+                      fontSize: '0.78rem',
+                      fontWeight: 900,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      boxShadow: '0 3px 10px rgba(22, 163, 74, 0.28)',
+                    }}
+                    title="Enregistre tes réponses éventuelles et clôture ce QCM (il ne s’affichera plus en attente)"
+                  >
+                    <span>✓</span>
+                    <span>{isSavingQcm ? 'Clôture…' : 'Clôturer ce QCM'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
