@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AppSettings, BeachCadreProfile, GpsWaterlineLog, TidePoint, WindPoint } from '../types';
 import { computeCadreGeometry } from '../utils/beachCadreEngine';
 import {
@@ -12,6 +12,7 @@ import {
   BeachPisteDiagram,
   estimateSvgPillWidth,
 } from './BeachPisteDiagram';
+import { BeachSandStateBar } from './BeachSandStateBar';
 import {
   buildPhysicalObservationPoints,
   fitEmpiricalTerrainModel,
@@ -36,9 +37,15 @@ export const Litto3DBeachSection: React.FC<Litto3DBeachSectionProps> = ({
   windList = [],
   logs = [],
   activeCadre = null,
-  dailyUpperMarginM,
-  dailyUpperLabel,
 }) => {
+  // Date locale du jour pour l'état du sable en 1 clic
+  const todayDateStr = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
 
   // Heure actuelle en minute UTC
   const nowUtcMinute = Math.floor(Date.now() / 60000);
@@ -50,16 +57,8 @@ export const Litto3DBeachSection: React.FC<Litto3DBeachSectionProps> = ({
   // Curseur libre de surcote (+) / sous-cote (−) simulée (-40 cm à +50 cm)
   const [simulatedSurcoteCm, setSimulatedSurcoteCm] = useState<number>(0);
 
-  // Marge de sable sec/mou en haut de plage (synchronisée avec la limite haute du jour : PM veille / GPS / terrain)
-  const effectiveDefaultMarginM =
-    typeof dailyUpperMarginM === 'number'
-      ? dailyUpperMarginM
-      : activeCadre?.softSandMarginM ?? 50;
-  const [softSandMarginM, setSoftSandMarginM] = useState<number>(effectiveDefaultMarginM);
-
-  useEffect(() => {
-    setSoftSandMarginM(effectiveDefaultMarginM);
-  }, [effectiveDefaultMarginM]);
+  // Cas 1 : mesure directe Dune → Bord d'eau sans déduction théorique de sable mou
+  const softSandMarginM = 0;
 
   // Mode d'affichage visuel : 'aerial' (Vue du dessus / Piste de char) ou 'profile' (Coupe transversale)
   const [viewMode, setViewMode] = useState<'aerial' | 'profile'>('aerial');
@@ -735,24 +734,11 @@ export const Litto3DBeachSection: React.FC<Litto3DBeachSectionProps> = ({
           </div>
         </div>
 
-        {/* CONTRÔLE 2 : Curseur de marge sable sec / mou */}
-        <div style={{ background: '#fffbeb', border: '1.5px solid #fde68a', borderRadius: '10px', padding: '12px 14px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', fontWeight: 900, textTransform: 'uppercase', color: '#92400e' }}>
-            <span>🏖️ Marge sable sec haut de plage</span>
-            <span style={{ fontFamily: 'monospace', fontSize: '0.80rem' }}>{softSandMarginM} m</span>
-          </div>
-          <input
-            type="range"
-            min="0"
-            max="200"
-            step="5"
-            value={softSandMarginM}
-            onChange={e => setSoftSandMarginM(Number(e.target.value))}
-            style={{ width: '100%', marginTop: '6px', cursor: 'pointer' }}
-          />
-          <div style={{ fontSize: '0.68rem', color: '#b45309', marginTop: '4px', lineHeight: 1.35 }}>
-            <strong>Limite haute du jour : {effectiveDefaultMarginM} m</strong>
-            {dailyUpperLabel ? ` (${dailyUpperLabel})` : ''} · curseur libre pour simuler un autre niveau de laisse PM.
+        {/* CONTRÔLE 2 : État du sable du jour en 1 clic (remplace la marge théorique de sable mou) */}
+        <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '10px', padding: '12px 14px' }}>
+          <BeachSandStateBar dateStr={todayDateStr} title="État du sable (1 clic)" />
+          <div style={{ fontSize: '0.67rem', color: '#64748b', marginTop: '6px', lineHeight: 1.35 }}>
+            Largeur mesurée directement <strong>Dune → Bord d’eau</strong> (sans déduction théorique arbitraire).
           </div>
         </div>
 

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppSettings, BeachCadreConfig, GpsWaterlineLog, TidePoint, WindPoint } from '../types';
+import { BeachSandStateBar } from './BeachSandStateBar';
 import {
   deleteWaterlineGpsLogFromFirestore,
   getActiveInstructor,
@@ -1064,188 +1065,27 @@ export const GpsWaterlineTab: React.FC<GpsWaterlineTabProps> = ({
             />
           </div>
 
-          {/* BANDE HAUTE DU JOUR : LAISSE DE PLEINE MER VEILLE / RÉEL TERRAIN */}
+          {/* ÉTAT DU SABLE DU JOUR EN 1 CLIC (Cas 1 : remplace la limite haute théorique de sable mou) */}
           <div
             style={{
               maxWidth: '580px',
               margin: '0 auto 14px',
               padding: '10px 12px',
-              background:
-                todayEffectiveUpper.source === 'gps_high_mark'
-                  ? '#f0fdf4'
-                  : todayEffectiveUpper.source === 'manual_day'
-                  ? '#fffbeb'
-                  : '#f8fafc',
-              border:
-                todayEffectiveUpper.source === 'gps_high_mark'
-                  ? '1.5px solid #86efac'
-                  : todayEffectiveUpper.source === 'manual_day'
-                  ? '1.5px solid #fcd34d'
-                  : '1px solid #cbd5e1',
+              background: '#f8fafc',
+              border: '1px solid #cbd5e1',
               borderRadius: '10px',
               textAlign: 'left',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-              <div style={{ fontSize: '0.73rem', fontWeight: 900, color: '#0f172a' }}>
-                🏖️ Limite haute du jour (laisse PM / début sable dur) :{' '}
-                <span style={{ color: '#0369a1', fontSize: '0.86rem' }}>{todayEffectiveUpper.marginM} m</span>
-                <span style={{ fontWeight: 600, color: '#64748b', fontSize: '0.68rem' }}> depuis la dune</span>
-              </div>
-              <span
-                style={{
-                  fontSize: '0.66rem',
-                  fontWeight: 800,
-                  padding: '2px 7px',
-                  borderRadius: '6px',
-                  background:
-                    todayEffectiveUpper.source === 'gps_high_mark'
-                      ? '#dcfce7'
-                      : todayEffectiveUpper.source === 'manual_day'
-                      ? '#fef3c7'
-                      : '#e0f2fe',
-                  color:
-                    todayEffectiveUpper.source === 'gps_high_mark'
-                      ? '#166534'
-                      : todayEffectiveUpper.source === 'manual_day'
-                      ? '#92400e'
-                      : '#0369a1',
-                }}
-              >
-                {todayEffectiveUpper.source === 'gps_high_mark'
-                  ? '📌 Calé au GPS (réel)'
-                  : todayEffectiveUpper.source === 'manual_day'
-                  ? '✏️ Ajusté terrain'
-                  : todayPrevPmAuto
-                  ? `🌊 Auto PM ${todayPrevPmAuto.prevPmTimeStr} (${todayPrevPmAuto.prevPmHeightM.toFixed(2).replace('.', ',')} m)`
-                  : todayEffectiveUpper.shortLabel}
-              </span>
+            <BeachSandStateBar
+              dateStr={todayStr}
+              cadreConfig={cadreConfig}
+              readOnly={isReadOnly}
+              title="État du sable du jour (1 clic)"
+            />
+            <div style={{ fontSize: '0.67rem', color: '#64748b', marginTop: '6px' }}>
+              Largeur mesurée directement <strong>Dune → Bord d’eau</strong> (sans déduction théorique de sable mou).
             </div>
-
-            {todayPrevPmAuto && todayEffectiveUpper.source !== 'prev_pm_auto' && (
-              <div style={{ fontSize: '0.66rem', color: '#64748b', marginTop: '3px' }}>
-                Estimation théorique laisse PM ({todayPrevPmAuto.prevPmTimeStr}, {todayPrevPmAuto.prevPmHeightM.toFixed(2).replace('.', ',')} m) :{' '}
-                <strong>{todayPrevPmAuto.marginM} m</strong>
-                {' · '}écart constaté :{' '}
-                <strong style={{ color: todayEffectiveUpper.marginM - todayPrevPmAuto.marginM <= 0 ? '#15803d' : '#c2410c' }}>
-                  {todayEffectiveUpper.marginM - todayPrevPmAuto.marginM > 0 ? '+' : ''}
-                  {todayEffectiveUpper.marginM - todayPrevPmAuto.marginM} m
-                </strong>
-              </div>
-            )}
-
-            {!isReadOnly && (
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                <button
-                  type="button"
-                  disabled={isCapturing || isCapturingUpper || isTestingGps}
-                  onClick={handleCaptureUpperLimitGps}
-                  style={{
-                    border: '1px solid #0284c7',
-                    background: isCapturingUpper ? '#e0f2fe' : '#ffffff',
-                    color: '#0369a1',
-                    borderRadius: '6px',
-                    padding: '4px 9px',
-                    fontSize: '0.70rem',
-                    fontWeight: 800,
-                    cursor: isCapturing || isCapturingUpper || isTestingGps ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  {isCapturingUpper ? '📡 GPS limite haute...' : '📌 Relever laisse PM au GPS'}
-                </button>
-
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <button
-                    type="button"
-                    onClick={() => handleSetManualUpperMargin(todayEffectiveUpper.marginM - 10)}
-                    style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#334155', borderRadius: '5px', padding: '3px 7px', fontSize: '0.68rem', fontWeight: 800, cursor: 'pointer' }}
-                  >
-                    −10
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetManualUpperMargin(todayEffectiveUpper.marginM - 5)}
-                    style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#334155', borderRadius: '5px', padding: '3px 7px', fontSize: '0.68rem', fontWeight: 800, cursor: 'pointer' }}
-                  >
-                    −5
-                  </button>
-                  <input
-                    type="number"
-                    min={0}
-                    max={220}
-                    step={5}
-                    aria-label="Limite haute sable mou du jour en mètres"
-                    value={todayEffectiveUpper.marginM}
-                    onChange={e => handleSetManualUpperMargin(Number(e.target.value) || 0)}
-                    style={{
-                      width: '56px',
-                      padding: '3px 6px',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '5px',
-                      fontSize: '0.74rem',
-                      fontWeight: 800,
-                      textAlign: 'center',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleSetManualUpperMargin(todayEffectiveUpper.marginM + 5)}
-                    style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#334155', borderRadius: '5px', padding: '3px 7px', fontSize: '0.68rem', fontWeight: 800, cursor: 'pointer' }}
-                  >
-                    +5
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetManualUpperMargin(todayEffectiveUpper.marginM + 10)}
-                    style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#334155', borderRadius: '5px', padding: '3px 7px', fontSize: '0.68rem', fontWeight: 800, cursor: 'pointer' }}
-                  >
-                    +10
-                  </button>
-                </div>
-
-                {dailyUpperOverride && (
-                  <button
-                    type="button"
-                    onClick={handleResetUpperToAuto}
-                    style={{
-                      border: '1px solid #cbd5e1',
-                      background: '#f1f5f9',
-                      color: '#475569',
-                      borderRadius: '6px',
-                      padding: '4px 8px',
-                      fontSize: '0.68rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    ↺ Auto PM veille
-                  </button>
-                )}
-
-                {todayCloudLogsCount > 0 && (
-                  <button
-                    type="button"
-                    disabled={isApplyingUpperToToday}
-                    onClick={() => handleApplyUpperToTodayLogs()}
-                    style={{
-                      border: 'none',
-                      background: '#0f766e',
-                      color: '#ffffff',
-                      borderRadius: '6px',
-                      padding: '4px 9px',
-                      fontSize: '0.68rem',
-                      fontWeight: 800,
-                      cursor: isApplyingUpperToToday ? 'wait' : 'pointer',
-                    }}
-                  >
-                    {isApplyingUpperToToday
-                      ? 'Mise à jour...'
-                      : `Appliquer aux ${todayCloudLogsCount} relevé${todayCloudLogsCount > 1 ? 's' : ''} du jour`}
-                  </button>
-                )}
-              </div>
-            )}
           </div>
 
           {/* GROS BOUTON MOBILE */}
@@ -1662,7 +1502,11 @@ export const GpsWaterlineTab: React.FC<GpsWaterlineTabProps> = ({
                           ? ` (raf. ${lastLoggedItem.realWeatherSnapshot.windGustKts})`
                           : ''
                       } ${lastLoggedItem.realWeatherSnapshot.windDirectionComp || ''} (${
-                        lastLoggedItem.realWeatherSnapshot.windSource === 'windsup_spot66' ? 'Winds-Up Spot 66' : 'METAR'
+                        lastLoggedItem.realWeatherSnapshot.windSource === 'windsup_spot66'
+                          ? 'Winds-Up Spot 66'
+                          : lastLoggedItem.realWeatherSnapshot.windSource === 'arome_hd'
+                          ? 'AROME HD 1,3 km · Plan B'
+                          : 'METAR'
                       })`
                     : 'Vent balise en attente H+2'}
                   {lastLoggedItem.realWeatherSnapshot.pressureHpa != null &&
@@ -1857,8 +1701,8 @@ export const GpsWaterlineTab: React.FC<GpsWaterlineTabProps> = ({
           </div>
           <div style={{ fontSize: '0.70rem', color: '#047857', fontWeight: 700, marginTop: '2px' }}>
             {stats.measuredCount > 0
-              ? `Distance GPS pied de dune − limite haute du jour (${todayEffectiveUpper.shortLabel} : ${softMarginM} m auj.)`
-              : `Limite haute du jour : ${softMarginM} m (${todayEffectiveUpper.shortLabel})`}
+              ? 'Distance GPS moyenne mesurée directement Dune → Bord d’eau'
+              : 'Largeur mesurée directement Dune → Bord d’eau'}
           </div>
         </div>
       </div>

@@ -8,18 +8,13 @@ import {
 } from '../utils/beachOrientation';
 import { getStoredBeachCadreConfig } from '../utils/beachCadreEngine';
 import {
-  clearStoredDailyUpperLimit,
-  computePreviousHighTideUpperLimit,
-  DailyUpperLimitOverride,
   getOfflineGpsQueue,
-  getStoredDailyUpperLimit,
   getStoredWaterlineLogs,
   mergeOfflineQueueWithLogs,
-  resolveEffectiveUpperMargin,
-  saveStoredDailyUpperLimit,
 } from '../utils/waterlineGpsEngine';
 import { subscribeToWaterlineGpsLogs } from '../utils/firebaseSync';
 import { BeachPisteDiagram } from './BeachPisteDiagram';
+import { BeachSandStateBar } from './BeachSandStateBar';
 import {
   buildPhysicalObservationPoints,
   fitEmpiricalTerrainModel,
@@ -185,26 +180,6 @@ export const CurveChart: React.FC<CurveChartProps> = ({
     );
     return () => unsub();
   }, []);
-
-  const [dayUpperOverride, setDayUpperOverride] = useState<DailyUpperLimitOverride | null>(() =>
-    getStoredDailyUpperLimit(dateStr)
-  );
-
-  useEffect(() => {
-    setDayUpperOverride(getStoredDailyUpperLimit(dateStr));
-  }, [dateStr]);
-
-  useEffect(() => {
-    const syncOverride = () => {
-      setDayUpperOverride(getStoredDailyUpperLimit(dateStr));
-    };
-    window.addEventListener('focus', syncOverride);
-    window.addEventListener('storage', syncOverride);
-    return () => {
-      window.removeEventListener('focus', syncOverride);
-      window.removeEventListener('storage', syncOverride);
-    };
-  }, [dateStr]);
 
   const activeCadre = useMemo(() => {
     const cfg = getStoredBeachCadreConfig();
@@ -696,71 +671,8 @@ export const CurveChart: React.FC<CurveChartProps> = ({
     crosshair.hTheo != null ? crosshair.hTheo.toFixed(2).replace('.', ',') : '-'
   } m · ${crosshairDeltaText}${crosshair.underThr ? ' · praticable' : ''}`;
 
-  // Calculs temps réel synchronisés à `activeU` pour la Vue Piste Interactive
-  const dayGpsUpperLog = useMemo(() => {
-    const matching = gpsLogs.filter(
-      log =>
-        log &&
-        log.dateStr === dateStr &&
-        log.upperSoftMarginM != null &&
-        Number.isFinite(log.upperSoftMarginM) &&
-        (log.upperLimitSource === 'gps_high_mark' || log.upperLimitSource === 'manual_day')
-    );
-    if (!matching.length) return null;
-    return matching.reduce((latest, cur) => (cur.timestamp >= latest.timestamp ? cur : latest));
-  }, [gpsLogs, dateStr]);
-
-  const resolvedUpperMargin = useMemo(() => {
-    const refTsMs = activeU * 60000;
-    const basePrevPm = computePreviousHighTideUpperLimit(refTsMs, selectedZone, settings.les);
-    const prevPmWind =
-      windList.length > 0 && basePrevPm?.prevPmUtcMin != null
-        ? windAt(basePrevPm.prevPmUtcMin, windList)
-        : null;
-    const prevPmSurcoteCm = prevPmWind
-      ? predictEmpiricalAt(empiricalTerrainModel, prevPmWind).surcoteCm
-      : undefined;
-
-    return resolveEffectiveUpperMargin({
-      timestampMs: refTsMs,
-      zoneId: selectedZone,
-      storedUpperMarginM: !dayUpperOverride ? dayGpsUpperLog?.upperSoftMarginM : undefined,
-      storedUpperSource: !dayUpperOverride ? dayGpsUpperLog?.upperLimitSource : undefined,
-      storedPrevPmHeightM: !dayUpperOverride ? dayGpsUpperLog?.prevPmHeightM : undefined,
-      dailyOverride: dayUpperOverride,
-      activeCadre,
-      les: settings.les,
-      prevPmSurcoteCm,
-    });
-  }, [
-    activeU,
-    selectedZone,
-    settings.les,
-    windList,
-    empiricalTerrainModel,
-    dayUpperOverride,
-    dayGpsUpperLog,
-    activeCadre,
-  ]);
-
-  const softSandMarginM = resolvedUpperMargin.marginM;
-
-  const handleAdjustDaySoftMargin = (deltaM: number) => {
-    const nextMargin = Math.max(0, Math.min(220, Math.round(softSandMarginM + deltaM)));
-    const nextOverride: DailyUpperLimitOverride = {
-      dateStr,
-      marginM: nextMargin,
-      source: 'manual_day',
-      updatedAt: Date.now(),
-    };
-    saveStoredDailyUpperLimit(nextOverride);
-    setDayUpperOverride(nextOverride);
-  };
-
-  const handleResetDaySoftMargin = () => {
-    clearStoredDailyUpperLimit(dateStr);
-    setDayUpperOverride(null);
-  };
+  // Largeur mesurée directement du pied de dune jusqu'au bord d'eau (Cas 1 : pas de déduction sable mou)
+  const softSandMarginM = 0;
 
   const activeWind = useMemo(
     () => (windList.length > 0 ? windAt(activeU, windList) : null),
@@ -1378,71 +1290,14 @@ export const CurveChart: React.FC<CurveChartProps> = ({
                 justifyContent: 'space-between',
                 flexWrap: 'wrap',
                 gap: '6px',
-                marginTop: '4px',
+                marginTop: '6px',
                 fontSize: '0.66rem',
                 color: '#64748b',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                 <span>
-                  Sable mou : <b style={{ fontVariantNumeric: 'tabular-nums', color: '#92400e' }}>{softSandMarginM} m</b>{' '}
-                  <span style={{ color: '#64748b' }}>({resolvedUpperMargin.shortLabel})</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleAdjustDaySoftMargin(-5)}
-                  title="Réduire la bande de sable mou de 5 m pour cette journée"
-                  style={{
-                    padding: '1px 6px',
-                    fontSize: '0.64rem',
-                    fontWeight: 800,
-                    borderRadius: '4px',
-                    border: '1px solid #fcd34d',
-                    background: '#fffbeb',
-                    color: '#92400e',
-                    cursor: 'pointer',
-                  }}
-                >
-                  −5 m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAdjustDaySoftMargin(5)}
-                  title="Augmenter la bande de sable mou de 5 m pour cette journée"
-                  style={{
-                    padding: '1px 6px',
-                    fontSize: '0.64rem',
-                    fontWeight: 800,
-                    borderRadius: '4px',
-                    border: '1px solid #fcd34d',
-                    background: '#fffbeb',
-                    color: '#92400e',
-                    cursor: 'pointer',
-                  }}
-                >
-                  +5 m
-                </button>
-                {dayUpperOverride && (
-                  <button
-                    type="button"
-                    onClick={handleResetDaySoftMargin}
-                    title="Revenir au calcul automatique depuis la pleine mer précédente"
-                    style={{
-                      padding: '1px 6px',
-                      fontSize: '0.64rem',
-                      fontWeight: 800,
-                      borderRadius: '4px',
-                      border: '1px solid #cbd5e1',
-                      background: '#ffffff',
-                      color: '#475569',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    ↺ Auto
-                  </button>
-                )}
-                <span>
-                  · Profil IGN {BAY_ZONES_META[selectedZone].shortLabel}
+                  Largeur brute <b style={{ color: '#0f172a' }}>Dune → Eau</b> · Profil IGN {BAY_ZONES_META[selectedZone].shortLabel}
                   {activeWaveHeightM != null ? ` · Houle ${activeWaveHeightM.toFixed(1).replace('.', ',')} m` : ''}
                 </span>
               </div>
@@ -1513,6 +1368,9 @@ export const CurveChart: React.FC<CurveChartProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+            <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid #e2e8f0' }}>
+              <BeachSandStateBar dateStr={dateStr} compact title="État du sable du jour" />
             </div>
           </div>
         </div>

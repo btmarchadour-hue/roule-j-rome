@@ -4,17 +4,19 @@ import {
   setDoc,
   deleteDoc,
   onSnapshot,
+  getDoc,
   getDocs,
   writeBatch,
   deleteField,
 } from 'firebase/firestore';
-import { auth, db, ensureAuth } from '../firebase';
+import { auth, db, ensureAuth, EXCHANGE_OWNER_EMAIL } from '../firebase';
 import {
   AppSettings,
   AppUser,
   BeachCadreConfig,
   ClientProfile,
   CustomSlotsMap,
+  ExchangeMember,
   GpsWaterlineLog,
   SlotObservation,
   TeamNote,
@@ -800,6 +802,8 @@ export const subscribeToTeamNotes = (
         list.push({
           id: docSnap.id,
           author: d.author || 'Benoît',
+          authorUid: typeof d.authorUid === 'string' ? d.authorUid : undefined,
+          authorEmail: typeof d.authorEmail === 'string' ? d.authorEmail : undefined,
           category: d.category || 'organisation',
           content: d.content,
           createdAt: d.createdAt || Date.now(),
@@ -822,22 +826,40 @@ export const subscribeToTeamNotes = (
 export const addTeamNoteToFirestore = async (
   note: Omit<TeamNote, 'id'>
 ): Promise<string> => {
+  const user = auth.currentUser;
+  if (!user || !user.email || !user.emailVerified) {
+    throw new Error('Connexion Google vérifiée requise pour publier dans la boîte de dialogue.');
+  }
+  const cleanContent = (note.content || '').trim().slice(0, 5000);
+  if (!cleanContent) {
+    throw new Error('Le message ne peut pas être vide.');
+  }
+  const safeAuthor: 'Jérôme' | 'Benoît' = note.author === 'Jérôme' ? 'Jérôme' : 'Benoît';
+  const safeCategory = (
+    ['terrain', 'technique', 'organisation', 'autre'].includes(note.category)
+      ? note.category
+      : 'autre'
+  ) as TeamNote['category'];
+
+  const cleanId = `note_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const path = `team_notes/${cleanId}`;
   try {
-    await ensureAuth();
-    const cleanId = `note_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const docRef = doc(db, 'team_notes', cleanId);
     const payload = cleanForFirestore({
-      ...note,
-      createdAt: note.createdAt || Date.now(),
+      author: safeAuthor,
+      authorUid: user.uid,
+      authorEmail: user.email.toLowerCase(),
+      category: safeCategory,
+      content: cleanContent,
+      createdAt: typeof note.createdAt === 'number' ? note.createdAt : Date.now(),
       isResolved: false,
     });
     await setDoc(docRef, payload);
     notifySync('✓ Message envoyé dans l\'espace d\'échange');
     return cleanId;
   } catch (error) {
-    console.error('Erreur ajout note d\'équipe Firestore:', error);
     notifySync('⚠️ Erreur d\'envoi du message');
-    throw error;
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 };
 
@@ -846,31 +868,134 @@ export const toggleTeamNoteResolvedInFirestore = async (
   isResolved: boolean,
   resolvedBy?: string
 ): Promise<void> => {
+  const user = auth.currentUser;
+  if (!user || !user.email || !user.emailVerified) {
+    throw new Error('Connexion Google vérifiée requise.');
+  }
+  const safeResolver: 'Jérôme' | 'Benoît' =
+    resolvedBy === 'Jérôme' ? 'Jérôme' : 'Benoît';
+  const path = `team_notes/${noteId}`;
   try {
-    await ensureAuth();
     const docRef = doc(db, 'team_notes', noteId);
     const payload = cleanForFirestore({
-      isResolved,
+      isResolved: Boolean(isResolved),
       resolvedAt: isResolved ? Date.now() : null,
-      resolvedBy: isResolved ? resolvedBy || getActiveInstructor() : null,
+      resolvedBy: isResolved ? safeResolver : null,
     });
     await setDoc(docRef, payload, { merge: true });
     notifySync(isResolved ? '✓ Note marquée comme traitée' : '✓ Note remise en cours');
   } catch (error) {
-    console.error('Erreur mise à jour note Firestore:', error);
-    throw error;
+    notifySync('⚠️ Erreur de mise à jour du message');
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 };
 
 export const deleteTeamNoteFromFirestore = async (noteId: string): Promise<void> => {
+  const user = auth.currentUser;
+  if (!user || !user.email || !user.emailVerified) {
+    throw new Error('Connexion Google vérifiée requise.');
+  }
+  const path = `team_notes/${noteId}`;
   try {
-    await ensureAuth();
     const docRef = doc(db, 'team_notes', noteId);
     await deleteDoc(docRef);
     notifySync('✓ Note supprimée');
   } catch (error) {
-    console.error('Erreur suppression note Firestore:', error);
-    throw error;
+    notifySync('⚠️ Erreur lors de la suppression');
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+};
+
+export const checkExchangeMemberRole = async (
+  email: string
+): Promise<{ authorized: boolean; displayName: 'Jérôme' | 'Benoît' | null; isOwner: boolean }> => {
+  const normEmail = email.trim().toLowerCase();
+  if (normEmail === EXCHANGE_OWNER_EMAIL) {
+    return { authorized: true, displayName: 'Benoît', isOwner: true };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'exchange_members', normEmail));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<ExchangeMember>;
+      return {
+        authorized: true,
+        displayName: data.displayName === 'Benoît' ? 'Benoît' : 'Jérôme',
+        isOwner: false,
+      };
+    }
+    return { authorized: false, displayName: null, isOwner: false };
+  } catch {
+    return { authorized: false, displayName: null, isOwner: false };
+  }
+};
+
+export const subscribeToExchangeMembers = (
+  onMembers: (members: ExchangeMember[]) => void,
+  onError?: (err: Error) => void
+) => {
+  const colRef = collection(db, 'exchange_members');
+  return onSnapshot(
+    colRef,
+    snapshot => {
+      const list: ExchangeMember[] = [];
+      snapshot.forEach(docSnap => {
+        const d = docSnap.data() as Partial<ExchangeMember>;
+        if (d.email) {
+          list.push({
+            email: d.email.toLowerCase(),
+            displayName: d.displayName === 'Benoît' ? 'Benoît' : 'Jérôme',
+            addedBy: d.addedBy || EXCHANGE_OWNER_EMAIL,
+            addedAt: typeof d.addedAt === 'number' ? d.addedAt : Date.now(),
+          });
+        }
+      });
+      list.sort((a, b) => a.email.localeCompare(b.email));
+      onMembers(list);
+    },
+    error => {
+      onError?.(error);
+    }
+  );
+};
+
+export const addExchangeMemberToFirestore = async (
+  rawEmail: string,
+  displayName: 'Jérôme' | 'Benoît'
+): Promise<void> => {
+  const user = auth.currentUser;
+  if (!user || !user.email || user.email.toLowerCase() !== EXCHANGE_OWNER_EMAIL) {
+    throw new Error('Seul le propriétaire peut ajouter un compte autorisé.');
+  }
+  const email = rawEmail.trim().toLowerCase();
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email) || email.length > 160) {
+    throw new Error('Adresse email Google invalide.');
+  }
+  const path = `exchange_members/${email}`;
+  try {
+    await setDoc(doc(db, 'exchange_members', email), {
+      email,
+      displayName,
+      addedBy: user.email.toLowerCase(),
+      addedAt: Date.now(),
+    });
+    notifySync(`✓ Accès boîte de dialogue autorisé pour ${email}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+};
+
+export const removeExchangeMemberFromFirestore = async (rawEmail: string): Promise<void> => {
+  const user = auth.currentUser;
+  if (!user || !user.email || user.email.toLowerCase() !== EXCHANGE_OWNER_EMAIL) {
+    throw new Error('Seul le propriétaire peut révoquer un compte autorisé.');
+  }
+  const email = rawEmail.trim().toLowerCase();
+  const path = `exchange_members/${email}`;
+  try {
+    await deleteDoc(doc(db, 'exchange_members', email));
+    notifySync(`✓ Accès révoqué pour ${email}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 };
 
@@ -1015,10 +1140,14 @@ export const subscribeToBeachCadreConfig = (
             jerome: { ...def.profiles.jerome, ...(d.profiles?.jerome || {}) },
             mairie: { ...def.profiles.mairie, ...(d.profiles?.mairie || {}) },
           },
+          sandState: d.sandState,
           updatedAt: d.updatedAt,
           updatedBy: d.updatedBy,
         };
         saveStoredBeachCadreConfig(merged);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cv-sand-state-updated', { detail: merged.sandState || null }));
+        }
         onData(merged);
       } else {
         onData(def);

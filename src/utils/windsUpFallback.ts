@@ -208,7 +208,11 @@ export async function fetchPublicWindsUpSpot66Fallback(dateStr: string): Promise
     fetchedAt: new Date().toISOString(),
     isSubscriber,
     isDelayed,
-    sensorOffline: html.includes('Capteur en panne') || html.includes('balise hors service'),
+    sensorOffline:
+      /class=["'][^"']*\bpanne\b/i.test(html) ||
+      /an[eé]mom[eè]tre\s+en\s+panne|capteur\s+en\s+panne|balise\s+hors\s+service|pas\s+de\s+relev[eé]\s+r[eé]cent/i.test(
+        decodeHtml(html)
+      ),
     latest: {
       speed: speedMatch ? Number(speedMatch[1]) : firstUnlockedRow?.moy ?? lastUnlockedMoy?.y ?? null,
       min: minMatch ? Number(minMatch[1]) : firstUnlockedRow?.min ?? null,

@@ -34,15 +34,9 @@ import {
   getStoredBeachCadreConfig,
 } from '../utils/beachCadreEngine';
 import {
-  clearStoredDailyUpperLimit,
-  computePreviousHighTideUpperLimit,
-  DailyUpperLimitOverride,
   getOfflineGpsQueue,
-  getStoredDailyUpperLimit,
   getStoredWaterlineLogs,
   mergeOfflineQueueWithLogs,
-  resolveEffectiveUpperMargin,
-  saveStoredDailyUpperLimit,
 } from '../utils/waterlineGpsEngine';
 import {
   subscribeToBeachCadreConfig,
@@ -69,6 +63,7 @@ import {
   projectShorelineAlongDune,
 } from '../utils/beachMapGeometry';
 import { IgnSatelliteMapFallback } from './IgnSatelliteMapFallback';
+import { BeachSandStateBar } from './BeachSandStateBar';
 
 interface GpsVisualTestTabProps {
   settings: AppSettings;
@@ -221,9 +216,6 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
   const [cadreKey, setCadreKey] = useState<BeachCadreProfileKey>(() =>
     getStoredBeachCadreConfig().activeProfile
   );
-  const [dayUpperOverride, setDayUpperOverride] = useState<DailyUpperLimitOverride | null>(() =>
-    getStoredDailyUpperLimit(dateStr)
-  );
 
   useEffect(() => {
     const unsubLogs = subscribeToWaterlineGpsLogs(
@@ -250,22 +242,6 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    setDayUpperOverride(getStoredDailyUpperLimit(dateStr));
-  }, [dateStr]);
-
-  useEffect(() => {
-    const syncOverride = () => {
-      setDayUpperOverride(getStoredDailyUpperLimit(dateStr));
-    };
-    window.addEventListener('focus', syncOverride);
-    window.addEventListener('storage', syncOverride);
-    return () => {
-      window.removeEventListener('focus', syncOverride);
-      window.removeEventListener('storage', syncOverride);
-    };
-  }, [dateStr]);
-
   const activeCadre = cadreConfig.profiles[cadreKey] ?? null;
 
   // Préférences de couches et vue (figée par défaut sur Lestrevet / zone active)
@@ -274,7 +250,6 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
   const [isViewLocked, setIsViewLocked] = useState<boolean>(true);
   const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
   const [showDuneLine, setShowDuneLine] = useState<boolean>(true);
-  const [showSoftSand, setShowSoftSand] = useState<boolean>(true);
   const [showUsableBand, setShowUsableBand] = useState<boolean>(true);
   const [showWaterlines, setShowWaterlines] = useState<boolean>(true);
   const [showJeromeLimit, setShowJeromeLimit] = useState<boolean>(true);
@@ -329,115 +304,37 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
   const activeDeltaCm = Math.round((realWaterHeightM - theoWaterHeightM) * 100);
   const jeromeLimitH = settings.L;
 
-  // Relevé GPS limite haute du jour (si présent en base)
-  const dayGpsUpperLog = useMemo(() => {
-    const matching = gpsLogs.filter(
-      log =>
-        log &&
-        log.dateStr === dateStr &&
-        log.upperSoftMarginM != null &&
-        Number.isFinite(log.upperSoftMarginM) &&
-        (log.upperLimitSource === 'gps_high_mark' || log.upperLimitSource === 'manual_day')
-    );
-    if (!matching.length) return null;
-    return matching.reduce((latest, cur) => (cur.timestamp >= latest.timestamp ? cur : latest));
-  }, [gpsLogs, dateStr]);
-
-  // Limite haute sable mou calculée pour chacune des 3 zones de la baie
-  const upperMarginByZone = useMemo(() => {
-    const refTsMs = activeU * 60000;
-    const result: Record<BayZoneId, ReturnType<typeof resolveEffectiveUpperMargin>> = {
-      lestrevet: resolveEffectiveUpperMargin({ timestampMs: refTsMs, zoneId: 'lestrevet' }),
-      lieue_de_greve: resolveEffectiveUpperMargin({
-        timestampMs: refTsMs,
-        zoneId: 'lieue_de_greve',
-      }),
-      pentrez: resolveEffectiveUpperMargin({ timestampMs: refTsMs, zoneId: 'pentrez' }),
-    };
-
-    for (const z of ALL_ZONES) {
-      const basePrevPm = computePreviousHighTideUpperLimit(refTsMs, z, settings.les);
-      const prevPmWind =
-        windList.length > 0 && basePrevPm?.prevPmUtcMin != null
-          ? windAt(basePrevPm.prevPmUtcMin, windList)
-          : null;
-      const prevPmSurcoteCm = prevPmWind
-        ? predictEmpiricalAt(empiricalTerrainModel, prevPmWind).surcoteCm
-        : undefined;
-
-      result[z] = resolveEffectiveUpperMargin({
-        timestampMs: refTsMs,
-        zoneId: z,
-        storedUpperMarginM: !dayUpperOverride ? dayGpsUpperLog?.upperSoftMarginM : undefined,
-        storedUpperSource: !dayUpperOverride ? dayGpsUpperLog?.upperLimitSource : undefined,
-        storedPrevPmHeightM: !dayUpperOverride ? dayGpsUpperLog?.prevPmHeightM : undefined,
-        dailyOverride: dayUpperOverride,
-        activeCadre,
-        les: settings.les,
-        prevPmSurcoteCm,
-      });
-    }
-    return result;
-  }, [
-    activeU,
-    settings.les,
-    windList,
-    empiricalTerrainModel,
-    dayUpperOverride,
-    dayGpsUpperLog,
-    activeCadre,
-  ]);
-
   const activeMetricZone: BayZoneId =
     activeZoneFocus === 'lieue_de_greve' || activeZoneFocus === 'pentrez'
       ? activeZoneFocus
       : 'lestrevet';
   const activeZoneShortLabel = BAY_ZONES_META[activeMetricZone].shortLabel;
-  const refSoftMargin = upperMarginByZone[activeMetricZone];
 
-  const handleAdjustSoftMargin = (deltaM: number) => {
-    const nextMargin = Math.max(0, Math.min(220, Math.round(refSoftMargin.marginM + deltaM)));
-    const nextOverride: DailyUpperLimitOverride = {
-      dateStr,
-      marginM: nextMargin,
-      source: 'manual_day',
-      updatedAt: Date.now(),
-    };
-    saveStoredDailyUpperLimit(nextOverride);
-    setDayUpperOverride(nextOverride);
-  };
-
-  const handleResetSoftMargin = () => {
-    clearStoredDailyUpperLimit(dateStr);
-    setDayUpperOverride(null);
-  };
-
-  // Distances métriques depuis la dune par zone
+  // Distances métriques depuis la dune par zone (Cas 1 : largeur brute Dune → Bord d'eau)
   const zoneMetrics = useMemo(() => {
     const out: Record<
       BayZoneId,
       { softM: number; theoX: number; realX: number; jeromeX: number; usableRealM: number }
     > = {
-      lestrevet: { softM: 50, theoX: 200, realX: 200, jeromeX: 220, usableRealM: 150 },
-      lieue_de_greve: { softM: 50, theoX: 200, realX: 200, jeromeX: 220, usableRealM: 150 },
-      pentrez: { softM: 50, theoX: 200, realX: 200, jeromeX: 220, usableRealM: 150 },
+      lestrevet: { softM: 0, theoX: 200, realX: 200, jeromeX: 220, usableRealM: 200 },
+      lieue_de_greve: { softM: 0, theoX: 200, realX: 200, jeromeX: 220, usableRealM: 200 },
+      pentrez: { softM: 0, theoX: 200, realX: 200, jeromeX: 220, usableRealM: 200 },
     };
 
     for (const z of ALL_ZONES) {
-      const softM = upperMarginByZone[z].marginM;
       const theoX = estimateLitto3dWaterlineXExactM(theoWaterHeightM, z);
       const realX = estimateLitto3dWaterlineXExactM(realWaterHeightM, z);
       const jeromeX = estimateLitto3dWaterlineXExactM(jeromeLimitH, z);
       out[z] = {
-        softM,
+        softM: 0,
         theoX,
         realX,
         jeromeX,
-        usableRealM: Math.max(0, Math.round(realX - softM)),
+        usableRealM: Math.max(0, Math.round(realX)),
       };
     }
     return out;
-  }, [upperMarginByZone, theoWaterHeightM, realWaterHeightM, jeromeLimitH]);
+  }, [theoWaterHeightM, realWaterHeightM, jeromeLimitH]);
 
   const overlayFocusArea: MapFocusAreaId =
     activeZoneFocus === 'cadre' ? 'bay' : activeZoneFocus;
@@ -447,21 +344,11 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
     [overlayFocusArea]
   );
 
-  // Géométries géoréférencées projetées sur la zone sélectionnée (Lestrevet par défaut)
-  const softSandPolygon = useMemo(
-    () =>
-      buildBandPolygonBetweenDistances(
-        () => 0,
-        z => zoneMetrics[z].softM,
-        overlayFocusArea
-      ),
-    [zoneMetrics, overlayFocusArea]
-  );
-
+  // Géométries géoréférencées projetées sur la zone sélectionnée (Dune 0 m -> Bord d'eau empirique)
   const usableBandPolygon = useMemo(
     () =>
       buildBandPolygonBetweenDistances(
-        z => zoneMetrics[z].softM,
+        () => 0,
         z => zoneMetrics[z].realX,
         overlayFocusArea
       ),
@@ -642,11 +529,8 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
         if (duneRes.rawSignedM < 0) {
           statusLabel = `Côté terre (${Math.abs(duneRes.rawSignedM)} m derrière la dune)`;
           statusColor = '#4d7c0f';
-        } else if (duneRes.widthFromDuneM <= zm.softM) {
-          statusLabel = `Dans la bande de sable mou (0–${zm.softM} m)`;
-          statusColor = '#b45309';
         } else if (duneRes.widthFromDuneM <= zm.realX) {
-          statusLabel = `Sur la piste roulable utile (${zm.softM}–${Math.round(zm.realX)} m)`;
+          statusLabel = `Sur la plage découverte (0–${Math.round(zm.realX)} m depuis la dune)`;
           statusColor = '#15803d';
         } else {
           statusLabel = `Dans l'eau à ${lc(activeU, y, m, d)} (mer à ${Math.round(zm.realX)} m)`;
@@ -719,13 +603,6 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
   const activeZoneMetrics = zoneMetrics[activeMetricZone];
   const deltaBeachM = Math.round(activeZoneMetrics.realX - activeZoneMetrics.theoX);
   const jeromeMarginM = Math.round(activeZoneMetrics.realX - activeZoneMetrics.jeromeX);
-  const softMarginReason = dayUpperOverride
-    ? 'Ajustement manuel du jour'
-    : refSoftMargin.source === 'gps_high_mark'
-      ? 'Relevé GPS laisse PM'
-      : refSoftMargin.source === 'prev_pm_auto'
-        ? 'Auto d’après PM précédente'
-        : refSoftMargin.shortLabel;
   const metersDeltaBadge =
     deltaBeachM < 0
       ? `−${Math.abs(deltaBeachM)} m perdus`
@@ -770,7 +647,7 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
               Test visuel GPS · Superposition sur vue satellite réelle
             </h2>
             <p style={{ margin: '4px 0 0', fontSize: '0.78rem', color: '#475569' }}>
-              Projette en direct la ligne de dune IGN, la bande de sable mou, la piste roulable utile, le bord d’eau SHOM/Empirique, votre Cadre Terrain et vos relevés GPS réels sur la plage de Lestrevet–Pentrez.
+              Projette en direct la ligne de dune IGN, la largeur de plage découverte (Dune → Bord d’eau), les traits d’eau SHOM/Empirique, votre Cadre Terrain et vos relevés GPS réels sur Lestrevet–Pentrez.
             </p>
           </div>
 
@@ -1018,45 +895,16 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
             </div>
 
             <div style={metricBoxStyle}>
-              <div style={metricLabelStyle}>Sable mou haut ({activeZoneShortLabel})</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '0.9rem', fontWeight: 900, color: '#92400e', fontVariantNumeric: 'tabular-nums' }}>
-                  {refSoftMargin.marginM} m
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleAdjustSoftMargin(-5)}
-                  style={amberBtnStyle}
-                  title="Réduire la bande de sable mou de 5 m pour cette journée"
-                >
-                  −5 m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAdjustSoftMargin(5)}
-                  style={amberBtnStyle}
-                  title="Augmenter la bande de sable mou de 5 m pour cette journée"
-                >
-                  +5 m
-                </button>
-                {dayUpperOverride && (
-                  <button
-                    type="button"
-                    onClick={handleResetSoftMargin}
-                    style={quickBtnStyle}
-                    title="Revenir au calcul automatique depuis la pleine mer précédente"
-                  >
-                    ↺ Auto
-                  </button>
-                )}
-              </div>
-              <div style={{ fontSize: '0.66rem', color: '#64748b', marginTop: '2px' }}>
-                {softMarginReason}
-              </div>
+              <BeachSandStateBar
+                dateStr={dateStr}
+                cadreConfig={cadreConfig}
+                compact
+                title="État du sable (1 clic)"
+              />
             </div>
 
             <div style={metricBoxStyle}>
-              <div style={metricLabelStyle}>Piste roulable utile ({activeZoneShortLabel})</div>
+              <div style={metricLabelStyle}>Largeur Dune → Eau ({activeZoneShortLabel})</div>
               <div
                 style={{
                   fontSize: '0.9rem',
@@ -1202,12 +1050,8 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
               Dune IGN
             </label>
             <label style={layerToggleStyle}>
-              <input type="checkbox" checked={showSoftSand} onChange={e => setShowSoftSand(e.target.checked)} />
-              Sable mou
-            </label>
-            <label style={layerToggleStyle}>
               <input type="checkbox" checked={showUsableBand} onChange={e => setShowUsableBand(e.target.checked)} />
-              Piste utile
+              Plage découverte
             </label>
             <label style={layerToggleStyle}>
               <input type="checkbox" checked={showWaterlines} onChange={e => setShowWaterlines(e.target.checked)} />
@@ -1364,8 +1208,8 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
                 lockedBounds={lockedBounds}
                 isViewLocked={isViewLocked}
                 cameraCommand={cameraCommand}
-                showSoftSand={showSoftSand}
-                softSandPolygon={softSandPolygon}
+                showSoftSand={false}
+                softSandPolygon={[]}
                 showUsableBand={showUsableBand}
                 usableBandPolygon={usableBandPolygon}
                 showWaterlines={showWaterlines}
@@ -1603,21 +1447,7 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
                   isViewLocked={isViewLocked}
                 />
 
-                {/* 1. Bande haute de sable mou (0 -> softSandMarginM) */}
-                {showSoftSand && softSandPolygon.length >= 3 && (
-                  <Polygon
-                    paths={softSandPolygon}
-                    fillColor="#f59e0b"
-                    fillOpacity={0.22}
-                    strokeColor="#f59e0b"
-                    strokeOpacity={0.95}
-                    strokeWeight={1.8}
-                    clickable={false}
-                    zIndex={10}
-                  />
-                )}
-
-                {/* 2. Piste roulable utile (softSandMarginM -> bord d'eau empirique) */}
+                {/* 1. Plage découverte (Pied de dune 0 m -> bord d'eau empirique) */}
                 {showUsableBand && usableBandPolygon.length >= 3 && (
                   <Polygon
                     paths={usableBandPolygon}
@@ -2051,12 +1881,8 @@ export const GpsVisualTestTab: React.FC<GpsVisualTestTabProps> = ({
               Pied de dune IGN
             </span>
             <span style={legendItemStyle}>
-              <span style={{ ...legendSwatchStyle, background: 'rgba(245, 158, 11, 0.55)', border: '1px solid #d97706' }} />
-              Sable mou
-            </span>
-            <span style={legendItemStyle}>
               <span style={{ ...legendSwatchStyle, background: 'rgba(34, 197, 94, 0.45)', border: '1px solid #16a34a' }} />
-              Piste roulable utile
+              Plage découverte (Dune → Eau)
             </span>
             <span style={legendItemStyle}>
               <span style={{ ...legendSwatchStyle, background: '#0ea5e9', height: '3px' }} />
@@ -2092,17 +1918,6 @@ const quickBtnStyle: React.CSSProperties = {
   border: '1px solid #cbd5e1',
   background: '#ffffff',
   color: '#0f172a',
-  cursor: 'pointer',
-};
-
-const amberBtnStyle: React.CSSProperties = {
-  padding: '2px 6px',
-  fontSize: '0.66rem',
-  fontWeight: 800,
-  borderRadius: '4px',
-  border: '1px solid #fcd34d',
-  background: '#fffbeb',
-  color: '#92400e',
   cursor: 'pointer',
 };
 

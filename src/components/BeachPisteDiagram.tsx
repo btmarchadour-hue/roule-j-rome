@@ -5,7 +5,7 @@ export function estimateSvgPillWidth(text: string, charW = 5.4, pad = 22): numbe
 }
 
 export interface BeachPisteDiagramProps {
-  softSandMarginM: number;
+  softSandMarginM?: number;
   theoWaterHeightM: number;
   /** Hauteur d'eau issue du Modèle Réel Empirique (+ éventuel curseur simulation) */
   realWaterHeightM: number;
@@ -28,7 +28,7 @@ export interface BeachPisteDiagramProps {
 }
 
 export const BeachPisteDiagram: React.FC<BeachPisteDiagramProps> = ({
-  softSandMarginM,
+  softSandMarginM = 0,
   theoWaterHeightM,
   realWaterHeightM,
   appliedDeltaCm,
@@ -136,8 +136,11 @@ export const BeachPisteDiagram: React.FC<BeachPisteDiagramProps> = ({
     return { cx: (best.x1 + best.x2) / 2, width: best.x2 - best.x1 };
   })();
 
-  // Cotation 1 (y = 248) : Bande roulable SHOM brut
-  const shomBarText = `SHOM brut : ${theoRollableWidthM} m utiles`;
+  // Cotation 1 (y = 248) : Bande SHOM brut
+  const shomBarText =
+    softSandMarginM > 0
+      ? `SHOM brut : ${theoRollableWidthM} m utiles`
+      : `SHOM brut : ${theoRollableWidthM} m (Dune → Eau)`;
   const shomPillW = estimateSvgPillWidth(shomBarText, 5.4, 22);
   const shomPutRight = 694 - aTheoX >= shomPillW + 12;
   const shomCenterX = Math.max(
@@ -565,7 +568,7 @@ export const BeachPisteDiagram: React.FC<BeachPisteDiagramProps> = ({
         <g>
           <rect x={aerialDuneW} y="236" width="236" height="24" rx="6" fill="#fefce8" stroke="#eab308" strokeWidth="1.2" />
           <text x={aerialDuneW + 118} y="251.5" fill="#854d0e" fontSize="9.2" fontWeight="900" textAnchor="middle">
-            SHOM brut : 0 m (mer dans le sable mou)
+            SHOM brut : 0 m (plage couverte)
           </text>
         </g>
       )}
@@ -597,7 +600,7 @@ export const BeachPisteDiagram: React.FC<BeachPisteDiagramProps> = ({
         <g>
           <rect x={aerialDuneW} y="272" width="290" height="24" rx="6" fill="#fef2f2" stroke="#f87171" strokeWidth="1.3" />
           <text x={aerialDuneW + 145} y="287.5" fill="#991b1b" fontSize="9.2" fontWeight="900" textAnchor="middle">
-            Modèle réel empirique : 0 m (mer dans le sable mou)
+            Modèle réel empirique : 0 m (plage couverte)
           </text>
         </g>
       )}

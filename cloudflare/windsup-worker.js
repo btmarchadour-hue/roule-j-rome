@@ -189,10 +189,12 @@ function parseWindsUpHtml(html, requestedDate, parisToday) {
   const isDelayed =
     html.includes('class="spotTxtNonAbo"') || html.includes('décalés de 2 heures');
   const isSubscriber = !isDelayed;
+  const decodedCheck = decodeHtmlEntities(html);
   const sensorOffline =
-    html.includes('Capteur en panne') ||
-    html.includes('balise hors service') ||
-    html.includes('Pas de relevé récent');
+    /class=["'][^"']*\bpanne\b/i.test(html) ||
+    /an[eé]mom[eè]tre\s+en\s+panne|capteur\s+en\s+panne|balise\s+hors\s+service|pas\s+de\s+relev[eé]\s+r[eé]cent/i.test(
+      decodedCheck
+    );
 
   const spotNameMatch = html.match(/<h2[^>]*class="spot"[^>]*>([\s\S]*?)<\/h2>/);
   const spotName = spotNameMatch
@@ -402,6 +404,143 @@ async function fetchWindsUpSpot66(dateParam, forceRefresh, env) {
   return parsed;
 }
 
+const COMPASS_16_FR = [
+  'N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
+  'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO',
+];
+
+function degToCardinalFr(deg) {
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return '';
+  return COMPASS_16_FR[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16];
+}
+
+function getParisDateFromTs(ts) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ts));
+  const y = parts.find(p => p.type === 'year')?.value || '2026';
+  const m = parts.find(p => p.type === 'month')?.value || '01';
+  const d = parts.find(p => p.type === 'day')?.value || '01';
+  return `${y}-${m}-${d}`;
+}
+
+function formatParisHHMM(ms) {
+  return new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(ms));
+}
+
+function parisDateTimeToMs(dateStr, hhmm) {
+  const dm = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const tm = hhmm.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!dm || !tm) return null;
+  const approxUtc = Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), Number(tm[1]), Number(tm[2]), 0);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(approxUtc));
+  const parisAsUtc = Date.UTC(
+    Number(parts.find(p => p.type === 'year')?.value),
+    Number(parts.find(p => p.type === 'month')?.value) - 1,
+    Number(parts.find(p => p.type === 'day')?.value),
+    Number(parts.find(p => p.type === 'hour')?.value) % 24,
+    Number(parts.find(p => p.type === 'minute')?.value),
+    0
+  );
+  return approxUtc - (parisAsUtc - approxUtc);
+}
+
+async function fetchWindPlanBWorker(dateParam) {
+  const parisToday = getParisToday();
+  const targetDate =
+    dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : parisToday;
+  const isToday = targetDate === parisToday;
+  const nowMs = Date.now();
+  const aromeUrl = `https://api.open-meteo.com/v1/meteofrance?latitude=48.203&longitude=-4.290&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&timezone=Europe%2FParis&start_date=${encodeURIComponent(
+    targetDate
+  )}&end_date=${encodeURIComponent(targetDate)}`;
+
+  const res = await fetch(aromeUrl);
+  if (!res.ok) throw new Error(`AROME HD HTTP ${res.status}`);
+  const json = await res.json();
+
+  const series = [];
+  if (json.hourly?.time && json.hourly.wind_speed_10m) {
+    for (let i = 0; i < json.hourly.time.length; i++) {
+      const isoLocal = json.hourly.time[i];
+      const spd = json.hourly.wind_speed_10m[i];
+      if (!isoLocal || typeof spd !== 'number') continue;
+      const ms = parisDateTimeToMs(isoLocal.slice(0, 10), isoLocal.slice(11, 16));
+      if (ms == null) continue;
+      const gst = json.hourly.wind_gusts_10m?.[i];
+      const degRaw = json.hourly.wind_direction_10m?.[i];
+      const dirDeg = typeof degRaw === 'number' ? Math.round(degRaw) : null;
+      series.push({
+        t: ms,
+        speedKts: Math.round(spd),
+        gustKts: typeof gst === 'number' ? Math.round(gst) : null,
+        dirDeg,
+        dirCardinal: degToCardinalFr(dirDeg),
+      });
+    }
+  }
+
+  let current = null;
+  if (isToday && json.current && typeof json.current.wind_speed_10m === 'number') {
+    const dirDeg =
+      typeof json.current.wind_direction_10m === 'number'
+        ? Math.round(json.current.wind_direction_10m)
+        : null;
+    const curMs =
+      json.current.time && json.current.time.length >= 16
+        ? parisDateTimeToMs(json.current.time.slice(0, 10), json.current.time.slice(11, 16)) ?? nowMs
+        : nowMs;
+    current = {
+      sourceName: 'AROME HD 1,3 km · Lestrevet / Pentrez (Météo-France)',
+      speedKts: Math.round(json.current.wind_speed_10m),
+      gustKts:
+        typeof json.current.wind_gusts_10m === 'number'
+          ? Math.round(json.current.wind_gusts_10m)
+          : null,
+      dirDeg,
+      dirCardinal: degToCardinalFr(dirDeg),
+      timeLabel: formatParisHHMM(curMs),
+      obsIso: new Date(curMs).toISOString(),
+    };
+  } else if (series.length > 0) {
+    const refPoint =
+      series.find(p => formatParisHHMM(p.t).startsWith('14:')) ||
+      series[Math.floor(series.length / 2)];
+    current = {
+      sourceName: 'AROME HD 1,3 km · Lestrevet / Pentrez (Météo-France)',
+      speedKts: refPoint.speedKts,
+      gustKts: refPoint.gustKts,
+      dirDeg: refPoint.dirDeg,
+      dirCardinal: refPoint.dirCardinal,
+      timeLabel: formatParisHHMM(refPoint.t),
+      obsIso: new Date(refPoint.t).toISOString(),
+    };
+  }
+
+  return {
+    date: targetDate,
+    isToday,
+    fetchedAt: new Date().toISOString(),
+    current,
+    series,
+  };
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -413,6 +552,18 @@ export default {
     }
 
     const reqUrl = new URL(request.url);
+    const planBPaths = ['/plan-b', '/api/wind-plan-b'];
+    if (planBPaths.includes(reqUrl.pathname)) {
+      try {
+        const dateParam = reqUrl.searchParams.get('date') || undefined;
+        const data = await fetchWindPlanBWorker(dateParam);
+        return jsonResponse(data, 200, { 'Cache-Control': 'public, max-age=60' });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Erreur Plan B vent';
+        return jsonResponse({ error: message }, 502);
+      }
+    }
+
     const allowedPaths = ['/', '/api/windsup/spot66', '/spot66'];
     if (!allowedPaths.includes(reqUrl.pathname)) {
       return jsonResponse({ error: 'Not Found' }, 404);

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { subscribeToFirebaseAuth } from './firebase';
 import { CalendarGrid } from './components/CalendarGrid';
 import { DayDetailPanel } from './components/DayDetailPanel';
 import { FocusTab } from './components/FocusTab';
@@ -36,6 +38,7 @@ import {
   saveSessionSettingsToFirestore,
   resetAllSettingsToFirestore,
   subscribeToTeamNotes,
+  checkExchangeMemberRole,
   subscribeToObservations,
   saveObservationToFirestore,
   batchSaveObservationsToFirestore,
@@ -314,12 +317,7 @@ export const App: React.FC = () => {
       setBookingsMap(remoteBookings || {});
     });
 
-    // 5. Écouter en temps réel les notes d'échange Ben ↔ Jérôme (Module 7)
-    const unsubTeamNotes = subscribeToTeamNotes(notes => {
-      setTeamNotes(notes);
-    });
-
-    // 6. Écouter en temps réel les relevés terrain REX (cycle 1, cycle 2, stats)
+    // 5. Écouter en temps réel les relevés terrain REX (cycle 1, cycle 2, stats)
     const unsubObservations = subscribeToObservations(remoteObs => {
       const cleanRemote = (remoteObs || []).filter(o => o && o.id && !o.id.startsWith('sample-obs-'));
       setObservations(cleanRemote);
@@ -330,7 +328,7 @@ export const App: React.FC = () => {
       }
     });
 
-    // 7. Écouter en temps réel les relevés GPS bord d'eau et le cadre plage (modèle empirique unifié)
+    // 6. Écouter en temps réel les relevés GPS bord d'eau et le cadre plage (modèle empirique unifié)
     const unsubGpsLogs = subscribeToWaterlineGpsLogs(remoteLogs => {
       setGpsWaterlineLogs(remoteLogs || []);
       saveStoredWaterlineLogs(remoteLogs || []);
@@ -348,7 +346,6 @@ export const App: React.FC = () => {
       unsubCustomSlots();
       unsubSessionSettings();
       unsubBookings();
-      unsubTeamNotes();
       unsubObservations();
       unsubGpsLogs();
       unsubBeachCadre();
@@ -362,6 +359,78 @@ export const App: React.FC = () => {
   const isReadOnly = Boolean(currentUser?.isReadOnly);
   const isAdminLocked = isReadOnly || currentUser?.role === 'moniteur';
   const canAccessHypothesesTab = canAccessNotesAndHypotheses(currentUser);
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [exchangeAuthState, setExchangeAuthState] = useState<{
+    checking: boolean;
+    authorized: boolean;
+    displayName: 'Jérôme' | 'Benoît' | null;
+    isOwner: boolean;
+  }>({
+    checking: true,
+    authorized: false,
+    displayName: null,
+    isOwner: false,
+  });
+
+  const verifyExchangeUser = useCallback((user: User | null, isStillActive: () => boolean = () => true) => {
+    setFirebaseUser(user);
+    if (!user || !user.email || !user.emailVerified) {
+      setExchangeAuthState({
+        checking: false,
+        authorized: false,
+        displayName: null,
+        isOwner: false,
+      });
+      return;
+    }
+    setExchangeAuthState(prev => ({ ...prev, checking: true }));
+    checkExchangeMemberRole(user.email)
+      .then(res => {
+        if (!isStillActive()) return;
+        setExchangeAuthState({
+          checking: false,
+          authorized: res.authorized,
+          displayName: res.displayName,
+          isOwner: res.isOwner,
+        });
+      })
+      .catch(() => {
+        if (!isStillActive()) return;
+        setExchangeAuthState({
+          checking: false,
+          authorized: false,
+          displayName: null,
+          isOwner: false,
+        });
+      });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unsubAuth = subscribeToFirebaseAuth(user => {
+      if (!active) return;
+      verifyExchangeUser(user, () => active);
+    });
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, [verifyExchangeUser]);
+
+  // Abonnement Firestore sécurisé à la boîte de dialogue Ben ↔ Jérôme (uniquement si compte Google vérifié et autorisé)
+  useEffect(() => {
+    if (!canAccessHypothesesTab || !firebaseUser || !exchangeAuthState.authorized) {
+      setTeamNotes([]);
+      return;
+    }
+    const unsubTeamNotes = subscribeToTeamNotes(notes => {
+      setTeamNotes(notes);
+    });
+    return () => {
+      unsubTeamNotes();
+    };
+  }, [canAccessHypothesesTab, firebaseUser, exchangeAuthState.authorized]);
 
   useEffect(() => {
     if (activeTab === 6 && !canAccessHypothesesTab) {
@@ -3270,7 +3339,7 @@ export const App: React.FC = () => {
         </div>
       )}
       <Header
-        onOpenExchange={() => setIsExchangeModalOpen(true)}
+        onOpenExchange={canAccessHypothesesTab ? () => setIsExchangeModalOpen(true) : undefined}
         unreadExchangeCount={teamNotes.filter(n => !n.isResolved).length}
         unreadBenoitCount={
           teamNotes.filter(n => {
@@ -3407,7 +3476,7 @@ export const App: React.FC = () => {
               handleTabChange(6);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onOpenExchange={() => setIsExchangeModalOpen(true)}
+            onOpenExchange={canAccessHypothesesTab ? () => setIsExchangeModalOpen(true) : undefined}
             onSwitchToCockpit={() => {
               setViewMode('cockpit');
               setActiveTab(2);
@@ -3906,12 +3975,15 @@ export const App: React.FC = () => {
           currentUser={currentUser}
         />
 
-        {/* Modal d'échange et carnet de liaison Ben ↔ Jérôme (Module 7) */}
+        {/* Modal d'échange et carnet de liaison Ben ↔ Jérôme (Module 7 - protégé par Auth Google & Firestore) */}
         <TeamExchangeModal
           isOpen={isExchangeModalOpen}
           onClose={() => setIsExchangeModalOpen(false)}
           notes={teamNotes}
           currentUserName={currentUser?.displayName || currentUser?.username}
+          canAccessExchange={canAccessHypothesesTab}
+          firebaseUser={firebaseUser}
+          exchangeAuthState={exchangeAuthState}
         />
       </main>
     </>

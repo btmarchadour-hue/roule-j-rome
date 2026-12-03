@@ -330,12 +330,12 @@ export function estimateDeltaBeachMeters(
 }
 
 /**
- * Estime la largeur de bande exploitable (m) selon le modèle IGN / Litto3D de la zone
- * à une hauteur d'eau donnée, après déduction de la marge haute de sable sec/mou (50 m par défaut).
+ * Estime la largeur de plage disponible (m) du pied de dune jusqu'au bord d'eau
+ * selon le modèle IGN / Litto3D de la zone à une hauteur d'eau donnée.
  */
 export function estimateLitto3dUsableWidthM(
   waterHeightM: number,
-  softSandMarginM: number = 50,
+  softSandMarginM: number = 0,
   zoneId: BayZoneId = 'lestrevet'
 ): number {
   const totalX = Math.round(estimateLitto3dWaterlineXExactM(waterHeightM, zoneId));

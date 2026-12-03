@@ -326,12 +326,21 @@ export type TeamNoteCategory = 'terrain' | 'technique' | 'organisation' | 'autre
 export interface TeamNote {
   id: string;
   author: string; // 'Jérôme' | 'Benoît'
+  authorUid?: string;
+  authorEmail?: string;
   category: TeamNoteCategory;
   content: string;
   createdAt: number;
   isResolved?: boolean;
   resolvedAt?: number;
   resolvedBy?: string;
+}
+
+export interface ExchangeMember {
+  email: string;
+  displayName: 'Jérôme' | 'Benoît';
+  addedBy: string;
+  addedAt: number;
 }
 
 // -----------------------------------------------------------------------------
@@ -396,7 +405,7 @@ export interface GpsWaterlineLog {
     windGustKts?: number;
     windDirectionDeg?: number;
     windDirectionComp?: string;
-    windSource?: 'windsup_spot66' | 'metar';
+    windSource?: 'windsup_spot66' | 'arome_hd' | 'metar';
     windTime?: string;
     pressureHpa?: number;
     pressureStation?: string;
@@ -417,6 +426,15 @@ export interface GpsWaterlineLog {
 }
 
 export type BeachCadreProfileKey = 'jerome' | 'mairie';
+
+export type BeachSandState = 'ferme' | 'souple_haut' | 'baches';
+
+export interface DailyBeachSandState {
+  dateStr: string;
+  state: BeachSandState;
+  updatedAt: number;
+  updatedBy?: string;
+}
 
 export interface BeachReferencePoint {
   lat: number;
@@ -440,9 +458,8 @@ export interface BeachCadreProfile {
   leftBoundary: BeachReferencePoint | null;
   /** Limite latérale Droite (côté Nord / Pentrez en regardant la mer) */
   rightBoundary: BeachReferencePoint | null;
-  /** Mode de calcul de la bande haute de sable mou : auto selon la PM de la veille (défaut) ou fixe manuel */
+  /** Anciens champs conservés optionnels pour compatibilité Firestore */
   softSandMarginMode?: 'auto_prev_pm' | 'fixed';
-  /** Marge de sable sec/mou haute (m) entre la dune et le sable roulable (utilisée en mode fixe ou repli) */
   softSandMarginM?: number;
   notes?: string;
   updatedAt?: number;
@@ -455,6 +472,8 @@ export interface BeachCadreConfig {
     jerome: BeachCadreProfile;
     mairie: BeachCadreProfile;
   };
+  /** État du sable saisi en 1 clic sur le terrain (synchronisé Firestore) */
+  sandState?: DailyBeachSandState;
   updatedAt?: number;
   updatedBy?: string;
 }

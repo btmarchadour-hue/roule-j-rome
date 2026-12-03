@@ -1,4 +1,14 @@
-import { AppSettings, BeachCadreProfile, GpsWaterlineLog, TidePoint, WindPoint, WindsUpSpotData } from '../types';
+import {
+  AppSettings,
+  BeachCadreConfig,
+  BeachCadreProfile,
+  BeachSandState,
+  DailyBeachSandState,
+  GpsWaterlineLog,
+  TidePoint,
+  WindPoint,
+  WindsUpSpotData,
+} from '../types';
 import { evaluatePointAgainstCadre } from './beachCadreEngine';
 import {
   BayZoneId,
@@ -13,6 +23,97 @@ import { fetchPublicWindsUpSpot66Fallback } from './windsUpFallback';
 const STORAGE_KEY = 'cv_waterline_gps_logs_v1';
 const OFFLINE_QUEUE_KEY = 'cv_waterline_offline_queue_v1';
 const DAILY_UPPER_LIMIT_KEY = 'cv_daily_upper_limit_v1';
+const DAILY_SAND_STATE_KEY = 'cv_daily_sand_state_v1';
+
+export const BEACH_SAND_STATE_META: Record<
+  BeachSandState,
+  {
+    id: BeachSandState;
+    emoji: string;
+    label: string;
+    shortLabel: string;
+    description: string;
+    color: string;
+    bg: string;
+    border: string;
+  }
+> = {
+  ferme: {
+    id: 'ferme',
+    emoji: '🟢',
+    label: 'Sable ferme',
+    shortLabel: 'Ferme',
+    description: 'Portance ferme dès le haut de plage — roulage fluide partout',
+    color: '#065f46',
+    bg: '#ecfdf5',
+    border: '#6ee7b7',
+  },
+  souple_haut: {
+    id: 'souple_haut',
+    emoji: '🟡',
+    label: 'Haut de plage souple',
+    shortLabel: 'Haut souple',
+    description: 'Sable plus mou ou remué près de la dune — privilégier le milieu/bas d’estran',
+    color: '#92400e',
+    bg: '#fffbeb',
+    border: '#fcd34d',
+  },
+  baches: {
+    id: 'baches',
+    emoji: '🔵',
+    label: 'Bâches',
+    shortLabel: 'Bâches',
+    description: 'Présence de bâches / flaques ou chenaux d’eau sur la plage',
+    color: '#1e40af',
+    bg: '#eff6ff',
+    border: '#93c5fd',
+  },
+};
+
+export function getStoredDailySandState(dateStr: string): DailyBeachSandState | null {
+  try {
+    const raw = localStorage.getItem(DAILY_SAND_STATE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, DailyBeachSandState>;
+    const entry = map[dateStr];
+    if (!entry || !entry.state || !(entry.state in BEACH_SAND_STATE_META)) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredDailySandState(entry: DailyBeachSandState): void {
+  try {
+    const raw = localStorage.getItem(DAILY_SAND_STATE_KEY);
+    const map: Record<string, DailyBeachSandState> = raw ? JSON.parse(raw) : {};
+    map[entry.dateStr] = entry;
+    const keys = Object.keys(map).sort().slice(-45);
+    const trimmed: Record<string, DailyBeachSandState> = {};
+    for (const k of keys) trimmed[k] = map[k];
+    localStorage.setItem(DAILY_SAND_STATE_KEY, JSON.stringify(trimmed));
+  } catch (err) {
+    console.warn('Erreur sauvegarde locale état du sable:', err);
+  }
+}
+
+export function resolveEffectiveSandState(
+  cadreConfig: BeachCadreConfig | null | undefined,
+  dateStr: string
+): DailyBeachSandState | null {
+  const local = getStoredDailySandState(dateStr);
+  const remote =
+    cadreConfig?.sandState &&
+    cadreConfig.sandState.dateStr === dateStr &&
+    cadreConfig.sandState.state in BEACH_SAND_STATE_META
+      ? cadreConfig.sandState
+      : null;
+
+  if (local && remote) {
+    return (remote.updatedAt || 0) >= (local.updatedAt || 0) ? remote : local;
+  }
+  return remote || local || null;
+}
 
 /**
  * Écart fixe de Zéro Hydrographique entre Brest (-4,02 m IGN69) et Douarnenez/Morgat (-3,39 m IGN69)
@@ -257,10 +358,9 @@ export function clearStoredDailyUpperLimit(dateStr: string): void {
 }
 
 /**
- * Résout la bande haute de sable mou (m depuis la dune) pour un relevé ou une journée :
- * 1. Relevé réel du jour enregistré (GPS laisse PM ou ajustement terrain manuel du jour)
- * 2. Sinon mode fixe si explicitement choisi dans le Cadre Terrain
- * 3. Sinon (par défaut) : calcul automatique depuis la plus haute PM des 28 dernières heures (SHOM + Litto3D)
+ * Largeur de plage mesurée directement du pied de dune jusqu'au bord d'eau (Cas 1).
+ * Aucune déduction théorique arbitraire de sable mou n'est appliquée :
+ * la qualité terrain du sable est renseignée séparément en 1 clic (Sable ferme / Haut souple / Bâches).
  */
 export function resolveEffectiveUpperMargin(
   params: {
@@ -275,80 +375,11 @@ export function resolveEffectiveUpperMargin(
     prevPmSurcoteCm?: number;
   }
 ): ResolvedUpperMargin {
-  const zoneId = params.zoneId || 'lestrevet';
-  const prevPm = computePreviousHighTideUpperLimit(
-    params.timestampMs,
-    zoneId,
-    Boolean(params.les),
-    params.prevPmSurcoteCm
-  );
-
-  if (
-    params.storedUpperMarginM != null &&
-    Number.isFinite(params.storedUpperMarginM) &&
-    (params.storedUpperSource === 'gps_high_mark' || params.storedUpperSource === 'manual_day')
-  ) {
-    return {
-      marginM: Math.max(0, Math.round(params.storedUpperMarginM)),
-      source: params.storedUpperSource,
-      shortLabel:
-        params.storedUpperSource === 'gps_high_mark'
-          ? 'GPS laisse PM'
-          : 'Ajusté terrain',
-      prevPmHeightM: params.storedPrevPmHeightM ?? prevPm?.prevPmHeightM,
-      prevPmTimeStr: prevPm?.prevPmTimeStr,
-      prevPmUtcMin: prevPm?.prevPmUtcMin,
-    };
-  }
-
-  if (params.dailyOverride && Number.isFinite(params.dailyOverride.marginM)) {
-    return {
-      marginM: Math.max(0, Math.round(params.dailyOverride.marginM)),
-      source: params.dailyOverride.source,
-      shortLabel:
-        params.dailyOverride.source === 'gps_high_mark'
-          ? 'GPS laisse PM'
-          : 'Ajusté terrain',
-      prevPmHeightM: prevPm?.prevPmHeightM,
-      prevPmTimeStr: prevPm?.prevPmTimeStr,
-      prevPmUtcMin: prevPm?.prevPmUtcMin,
-    };
-  }
-
-  if (params.activeCadre?.softSandMarginMode === 'fixed' && params.activeCadre.softSandMarginM != null) {
-    return {
-      marginM: Math.max(0, Math.round(params.activeCadre.softSandMarginM)),
-      source: 'fixed',
-      shortLabel: 'Marge fixe',
-      prevPmHeightM: prevPm?.prevPmHeightM,
-      prevPmTimeStr: prevPm?.prevPmTimeStr,
-      prevPmUtcMin: prevPm?.prevPmUtcMin,
-    };
-  }
-
-  if (prevPm) {
-    const surcoteRounded =
-      params.prevPmSurcoteCm != null && Number.isFinite(params.prevPmSurcoteCm)
-        ? Math.round(params.prevPmSurcoteCm)
-        : 0;
-    const surcoteSuffix =
-      Math.abs(surcoteRounded) >= 3
-        ? ` (${surcoteRounded > 0 ? '+' : ''}${surcoteRounded} cm météo)`
-        : '';
-    return {
-      marginM: prevPm.marginM,
-      source: 'prev_pm_auto',
-      shortLabel: `Auto PM ${prevPm.prevPmHeightM.toFixed(2).replace('.', ',')} m${surcoteSuffix}`,
-      prevPmHeightM: prevPm.prevPmHeightM,
-      prevPmTimeStr: prevPm.prevPmTimeStr,
-      prevPmUtcMin: prevPm.prevPmUtcMin,
-    };
-  }
-
+  void params;
   return {
-    marginM: params.activeCadre?.softSandMarginM ?? 50,
+    marginM: 0,
     source: 'fixed',
-    shortLabel: 'Marge défaut',
+    shortLabel: 'Dune → Eau (brut)',
   };
 }
 
@@ -682,7 +713,7 @@ async function fetchOpenMeteoFallbackNearest(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
       const url =
-        'https://api.open-meteo.com/v1/forecast?latitude=48.18&longitude=-4.29&hourly=pressure_msl,wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&past_days=14&forecast_days=1&timezone=UTC';
+        'https://api.open-meteo.com/v1/forecast?latitude=48.18&longitude=-4.29&models=meteofrance_seamless&hourly=pressure_msl,wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&past_days=14&forecast_days=1&timezone=UTC';
       const res = await fetch(url, { mode: 'cors', credentials: 'omit', signal: controller.signal });
       clearTimeout(timer);
       if (!res.ok) return null;
@@ -732,7 +763,7 @@ async function fetchOpenMeteoFallbackNearest(
   if (p == null && w == null) return null;
 
   return {
-    station: 'Pentrez (Open-Meteo)',
+    station: 'Pentrez (AROME HD 1,3 km)',
     pressureHpa: p != null && Number.isFinite(p) ? Math.round(p) : undefined,
     windKts: w != null && Number.isFinite(w) ? Math.round(w) : undefined,
     gustKts: g != null && Number.isFinite(g) ? Math.round(g) : undefined,
@@ -921,14 +952,36 @@ export function applyRealConditionsToLog(
     if (realData.windsUp.deg != null) nextReal.windDirectionDeg = realData.windsUp.deg;
     nextReal.windSource = 'windsup_spot66';
     if (realData.windsUp.time) nextReal.windTime = realData.windsUp.time;
-  } else if (nextReal.windSpeedKts == null && realData.metar?.windKts != null) {
-    nextReal.windSpeedKts = realData.metar.windKts;
-    if (realData.metar.gustKts != null) nextReal.windGustKts = realData.metar.gustKts;
-    if (realData.metar.windDirDeg != null) {
-      nextReal.windDirectionDeg = realData.metar.windDirDeg;
-      nextReal.windDirectionComp = comp(realData.metar.windDirDeg);
+  } else if (
+    nextReal.windSource !== 'windsup_spot66' &&
+    realData.windsUp?.status !== 'delayed_locked'
+  ) {
+    // Plan B vent : uniquement le modèle AROME HD 1,3 km sur Lestrevet/Pentrez
+    // (jamais le vent des aéroports Lanvéoc/Quimper/Brest).
+    const isOpenMeteoArome =
+      Boolean(realData.metar?.station) &&
+      (realData.metar!.station.includes('AROME') || realData.metar!.station.includes('Open-Meteo'));
+
+    if (isOpenMeteoArome && realData.metar?.windKts != null) {
+      nextReal.windSpeedKts = realData.metar.windKts;
+      if (realData.metar.gustKts != null) nextReal.windGustKts = realData.metar.gustKts;
+      if (realData.metar.windDirDeg != null) {
+        nextReal.windDirectionDeg = realData.metar.windDirDeg;
+        nextReal.windDirectionComp = comp(realData.metar.windDirDeg);
+      }
+      nextReal.windSource = 'arome_hd';
+    } else if (log.weatherSnapshot?.windSpeedKts != null) {
+      nextReal.windSpeedKts = Math.round(log.weatherSnapshot.windSpeedKts);
+      if (log.weatherSnapshot.windGustKts != null) {
+        nextReal.windGustKts = Math.round(log.weatherSnapshot.windGustKts);
+      }
+      if (log.weatherSnapshot.windDirectionDeg != null) {
+        nextReal.windDirectionDeg = Math.round(log.weatherSnapshot.windDirectionDeg);
+        nextReal.windDirectionComp =
+          log.weatherSnapshot.windDirectionComp || comp(log.weatherSnapshot.windDirectionDeg);
+      }
+      nextReal.windSource = 'arome_hd';
     }
-    nextReal.windSource = 'metar';
   }
 
   if (realData.metar?.pressureHpa != null) {
@@ -947,6 +1000,7 @@ export function applyRealConditionsToLog(
   }
 
   const hasWindsUp = nextReal.windSource === 'windsup_spot66' && nextReal.windSpeedKts != null;
+  const isWindsUpOffline = realData.windsUp?.status === 'offline';
   const ageHours = (Date.now() - log.timestamp) / (3600 * 1000);
   const hasAnyReal =
     nextReal.windSpeedKts != null ||
@@ -954,9 +1008,11 @@ export function applyRealConditionsToLog(
     nextReal.shomBrestHeightM != null ||
     nextReal.waveHeightM != null;
 
-  // Consolidé si Winds-Up Spot 66 est présent, ou si > 3h et qu'on a déjà le meilleur relevé réel disponible
+  // Consolidé si Winds-Up Spot 66 est présent, OU immédiatement si Winds-Up est en panne (Plan B AROME HD),
+  // OU si > 3h avec les meilleures données disponibles.
   const isConsolidated =
     hasWindsUp ||
+    (isWindsUpOffline && hasAnyReal) ||
     (ageHours >= 3 && realData.windsUp?.status !== 'delayed_locked' && hasAnyReal);
 
   if (hasAnyReal) {

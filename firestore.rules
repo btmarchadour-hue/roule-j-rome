@@ -57,6 +57,45 @@ service cloud.firestore {
       return name is string && name in ['Jérôme', 'Benoît', 'Admin', 'Jerome', 'Benoit'];
     }
 
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedGoogleUser() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isExchangeOwner() {
+      return isVerifiedGoogleUser()
+        && request.auth.token.email.lower() == 'btmarchadour@gmail.com';
+    }
+
+    function isAuthorizedExchangeMember() {
+      return isVerifiedGoogleUser() && (
+        isExchangeOwner()
+        || exists(/databases/$(database)/documents/exchange_members/$(request.auth.token.email.lower()))
+      );
+    }
+
+    function isValidEmailDocId(emailId) {
+      return emailId is string
+        && emailId.size() >= 5
+        && emailId.size() <= 160
+        && emailId.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidExchangeMember(memberEmail, data) {
+      return data is map
+        && data.keys().hasAll(['email', 'displayName', 'addedBy', 'addedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'addedBy', 'addedAt'])
+        && data.email is string && data.email == memberEmail && data.email.size() <= 160
+        && data.displayName is string && data.displayName in ['Jérôme', 'Benoît']
+        && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 160
+        && data.addedAt is number;
+    }
+
     // --- ValidationDoc (/validations/{dateStr}) ---
     function isValidValidation(data) {
       return data is map
@@ -173,22 +212,31 @@ service cloud.firestore {
       return noteId in ['status_tech_notes', 'qcm_tech_notes', 'audit_data_c1_c2'];
     }
 
-    function isValidTeamNote(noteId, data) {
+    function isValidSystemTechNote(data) {
       return data is map
-        && (
-          (isSystemTechNoteDoc(noteId) && data.size() <= 2000 && isOptionalNumber(data, 'updatedAt'))
-          || (
-            !isSystemTechNoteDoc(noteId)
-            && data.size() <= 15
-            && isOptionalString(data, 'author', 80)
-            && isOptionalString(data, 'category', 60)
-            && isOptionalString(data, 'content', 5000)
-            && isOptionalNumber(data, 'createdAt')
-            && isOptionalBool(data, 'isResolved')
-            && isOptionalNumber(data, 'resolvedAt')
-            && isOptionalString(data, 'resolvedBy', 80)
-          )
-        );
+        && data.size() <= 2000
+        && isOptionalNumber(data, 'updatedAt');
+    }
+
+    function isValidTeamNoteCreate(data) {
+      return data is map
+        && data.keys().hasAll(['author', 'authorUid', 'authorEmail', 'category', 'content', 'createdAt', 'isResolved'])
+        && data.keys().hasOnly(['author', 'authorUid', 'authorEmail', 'category', 'content', 'createdAt', 'isResolved'])
+        && data.author is string && data.author in ['Jérôme', 'Benoît']
+        && data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128
+        && data.authorEmail is string && data.authorEmail == request.auth.token.email.lower() && data.authorEmail.size() <= 160
+        && data.category is string && data.category in ['terrain', 'technique', 'organisation', 'autre']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 5000
+        && data.createdAt is number
+        && data.isResolved is bool && data.isResolved == false;
+    }
+
+    function isValidTeamNoteResolveUpdate(data, oldData) {
+      return data is map
+        && data.diff(oldData).affectedKeys().hasOnly(['isResolved', 'resolvedAt', 'resolvedBy'])
+        && data.isResolved is bool
+        && isOptionalNumber(data, 'resolvedAt')
+        && (!('resolvedBy' in data) || data.resolvedBy == null || (data.resolvedBy is string && data.resolvedBy in ['Jérôme', 'Benoît']));
     }
 
     // --- WaterlineGpsLog (/waterline_gps_logs/{logId}) ---
@@ -283,13 +331,33 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 8. ESPACE D'ÉCHANGE BEN ↔ JÉRÔME & DOCUMENTS DE SUIVI TECHNIQUE
+    // 8. ESPACE D'ÉCHANGE BEN ↔ JÉRÔME (VERROUILLÉ PAR GOOGLE AUTH VÉRIFIÉ)
+    //    & DOCUMENTS DE SUIVI TECHNIQUE (ACCÈS PAR ID EXACT UNIQUEMENT)
     // =========================================================================
     match /team_notes/{noteId} {
-      allow get: if isValidId(noteId);
-      allow list: if true;
-      allow create, update: if isValidId(noteId) && isValidTeamNote(noteId, incoming());
-      allow delete: if isValidId(noteId) && !isSystemTechNoteDoc(noteId);
+      allow get: if isSystemTechNoteDoc(noteId)
+        || (isValidId(noteId) && isAuthorizedExchangeMember());
+      allow list: if isAuthorizedExchangeMember();
+      allow create: if (isSystemTechNoteDoc(noteId) && isValidSystemTechNote(incoming()))
+        || (isValidId(noteId) && !isSystemTechNoteDoc(noteId) && isAuthorizedExchangeMember() && isValidTeamNoteCreate(incoming()));
+      allow update: if (isSystemTechNoteDoc(noteId) && isValidSystemTechNote(incoming()))
+        || (isValidId(noteId) && !isSystemTechNoteDoc(noteId) && isAuthorizedExchangeMember() && isValidTeamNoteResolveUpdate(incoming(), existing()));
+      allow delete: if isValidId(noteId) && !isSystemTechNoteDoc(noteId) && isAuthorizedExchangeMember();
+    }
+
+    // =========================================================================
+    // 8bis. LISTE BLANCHE DES COMPTES GOOGLE AUTORISÉS POUR LA BOÎTE DE DIALOGUE
+    // =========================================================================
+    match /exchange_members/{memberEmail} {
+      allow get: if isValidEmailDocId(memberEmail) && (
+        isExchangeOwner()
+        || (isVerifiedGoogleUser() && request.auth.token.email.lower() == memberEmail)
+      );
+      allow list: if isExchangeOwner();
+      allow create, update: if isValidEmailDocId(memberEmail)
+        && isExchangeOwner()
+        && isValidExchangeMember(memberEmail, incoming());
+      allow delete: if isValidEmailDocId(memberEmail) && isExchangeOwner();
     }
 
     // =========================================================================

@@ -34,7 +34,7 @@ export function createDefaultBeachCadreConfig(): BeachCadreConfig {
         dunePointB: null,
         leftBoundary: null,
         rightBoundary: null,
-        softSandMarginM: 50,
+        softSandMarginM: 0,
         notes: '',
       },
       mairie: {
@@ -44,7 +44,7 @@ export function createDefaultBeachCadreConfig(): BeachCadreConfig {
         dunePointB: null,
         leftBoundary: null,
         rightBoundary: null,
-        softSandMarginM: 50,
+        softSandMarginM: 0,
         notes: '',
       },
     },
@@ -63,6 +63,7 @@ export function getStoredBeachCadreConfig(): BeachCadreConfig {
         jerome: { ...def.profiles.jerome, ...(parsed.profiles?.jerome || {}) },
         mairie: { ...def.profiles.mairie, ...(parsed.profiles?.mairie || {}) },
       },
+      sandState: parsed.sandState,
       updatedAt: parsed.updatedAt,
       updatedBy: parsed.updatedBy,
     };

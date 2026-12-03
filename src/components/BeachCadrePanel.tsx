@@ -388,9 +388,9 @@ export const BeachCadrePanel: React.FC<BeachCadrePanelProps> = ({
       otherZoneMax,
       recentWaterLogs,
       latestLogW,
-      softMarginW: latestMeasuredWidth?.softM ?? todayUpperMargin.marginM,
+      softMarginW: 0,
     };
-  }, [selectedGeom, selectedProfile, otherProfile, logs, latestMeasuredWidth, todayUpperMargin]);
+  }, [selectedGeom, selectedProfile, otherProfile, logs, latestMeasuredWidth]);
 
   const calibratedPointsCount = [
     selectedProfile.dunePointA,
@@ -582,8 +582,8 @@ export const BeachCadrePanel: React.FC<BeachCadrePanelProps> = ({
           </div>
           <div style={{ fontSize: '0.68rem', color: '#475569' }}>
             {latestMeasuredWidth
-              ? `Utile (hors ${latestMeasuredWidth.softM} m · ${latestMeasuredWidth.softLabel}) : ${latestMeasuredWidth.usableM} m`
-              : `Bande haute du jour : ${todayUpperMargin.marginM} m (${todayUpperMargin.shortLabel})`}
+              ? 'Mesure brute Dune → Bord d’eau (relevé GPS terrain)'
+              : 'Largeur mesurée directement Dune → Bord d’eau'}
           </div>
         </div>
 
@@ -702,97 +702,11 @@ export const BeachCadrePanel: React.FC<BeachCadrePanelProps> = ({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155' }}>
-                Bande haute sable mou :
+                📏 Mesure de largeur :
               </span>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  background: '#f1f5f9',
-                  padding: '2px',
-                  borderRadius: '7px',
-                  border: '1px solid #cbd5e1',
-                }}
-              >
-                <button
-                  type="button"
-                  disabled={isReadOnly}
-                  onClick={() =>
-                    persistProfileUpdate(editingProfileKey, {
-                      softSandMarginMode: 'auto_prev_pm',
-                    })
-                  }
-                  style={{
-                    border: 'none',
-                    borderRadius: '5px',
-                    padding: '4px 9px',
-                    fontSize: '0.7rem',
-                    fontWeight: 800,
-                    cursor: isReadOnly ? 'not-allowed' : 'pointer',
-                    background:
-                      selectedProfile.softSandMarginMode !== 'fixed' ? '#0284c7' : 'transparent',
-                    color:
-                      selectedProfile.softSandMarginMode !== 'fixed' ? '#ffffff' : '#475569',
-                  }}
-                >
-                  Auto · PM veille ({todayUpperMargin.marginM} m)
-                </button>
-                <button
-                  type="button"
-                  disabled={isReadOnly}
-                  onClick={() =>
-                    persistProfileUpdate(editingProfileKey, {
-                      softSandMarginMode: 'fixed',
-                      softSandMarginM: selectedProfile.softSandMarginM ?? todayUpperMargin.marginM,
-                    })
-                  }
-                  style={{
-                    border: 'none',
-                    borderRadius: '5px',
-                    padding: '4px 9px',
-                    fontSize: '0.7rem',
-                    fontWeight: 800,
-                    cursor: isReadOnly ? 'not-allowed' : 'pointer',
-                    background:
-                      selectedProfile.softSandMarginMode === 'fixed' ? '#0f172a' : 'transparent',
-                    color:
-                      selectedProfile.softSandMarginMode === 'fixed' ? '#ffffff' : '#475569',
-                  }}
-                >
-                  Fixe manuel
-                </button>
-              </div>
-              {selectedProfile.softSandMarginMode === 'fixed' ? (
-                <>
-                  <input
-                    id="soft-sand-margin-input"
-                    type="number"
-                    min={0}
-                    max={200}
-                    step={5}
-                    disabled={isReadOnly}
-                    value={selectedProfile.softSandMarginM ?? 50}
-                    onChange={e =>
-                      persistProfileUpdate(editingProfileKey, {
-                        softSandMarginM: Math.max(0, Math.min(200, Number(e.target.value) || 0)),
-                      })
-                    }
-                    style={{
-                      width: '74px',
-                      padding: '5px 8px',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '6px',
-                      fontSize: '0.82rem',
-                      fontWeight: 800,
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  />
-                  <span style={{ fontSize: '0.74rem', color: '#64748b' }}>mètres</span>
-                </>
-              ) : (
-                <span style={{ fontSize: '0.71rem', color: '#0369a1', fontWeight: 700 }}>
-                  Calculée chaque jour sur la laisse de PM précédente (ajustable sur la plage ci-dessous)
-                </span>
-              )}
+              <span style={{ fontSize: '0.72rem', color: '#0369a1', fontWeight: 700 }}>
+                Directement du pied de dune au bord d’eau (sans déduction théorique de sable mou)
+              </span>
             </div>
 
             {(selectedProfile.dunePointA || selectedProfile.dunePointB) && (

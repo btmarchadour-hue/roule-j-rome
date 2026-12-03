@@ -127,18 +127,32 @@
     },
     "TeamNoteDoc": {
       "title": "TeamNoteDoc",
-      "description": "Notes d'échange Ben ↔ Jérôme ainsi que les documents techniques d'état (status_tech_notes, qcm_tech_notes, audit_data_c1_c2).",
+      "description": "Notes d'échange Ben ↔ Jérôme (protégées par compte Google vérifié) ainsi que les documents techniques d'état (status_tech_notes, qcm_tech_notes, audit_data_c1_c2).",
       "type": "object",
       "properties": {
-        "author": { "type": "string", "maxLength": 80 },
-        "category": { "type": "string", "maxLength": 60 },
-        "content": { "type": "string", "maxLength": 5000 },
+        "author": { "type": "string", "enum": ["Jérôme", "Benoît"], "maxLength": 80 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorEmail": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["terrain", "technique", "organisation", "autre"], "maxLength": 60 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 5000 },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" },
         "isResolved": { "type": "boolean" },
         "resolvedAt": { "type": "number" },
         "resolvedBy": { "type": "string", "maxLength": 80 }
       }
+    },
+    "ExchangeMember": {
+      "title": "ExchangeMember",
+      "description": "Compte Google autorisé à lire et écrire dans la boîte de dialogue Ben ↔ Jérôme.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "enum": ["Jérôme", "Benoît"], "maxLength": 40 },
+        "addedBy": { "type": "string", "maxLength": 160 },
+        "addedAt": { "type": "number" }
+      },
+      "required": ["email", "displayName", "addedBy", "addedAt"]
     },
     "WaterlineGpsLog": {
       "title": "WaterlineGpsLog",
@@ -196,7 +210,11 @@
     },
     "/team_notes/{noteId}": {
       "schema": "TeamNoteDoc",
-      "description": "Espace d'échange Ben ↔ Jérôme et documents de suivi technique (QCM, statuts, visas d'audit)."
+      "description": "Espace d'échange Ben ↔ Jérôme (protégé par Google Auth vérifié) et documents de suivi technique (QCM, statuts, visas d'audit)."
+    },
+    "/exchange_members/{memberEmail}": {
+      "schema": "ExchangeMember",
+      "description": "Liste blanche des comptes Google autorisés à accéder à la boîte de dialogue Ben ↔ Jérôme."
     },
     "/waterline_gps_logs/{logId}": {
       "schema": "WaterlineGpsLog",
